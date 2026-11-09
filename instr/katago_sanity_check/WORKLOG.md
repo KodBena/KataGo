@@ -93,7 +93,7 @@
 - A no-results variant is treated as a valid wire response that makes this research measurement unevaluable; the validator no longer asks it for root moves or policy arrays.
 - A schema mismatch carries bounded structural counterexample evidence: key sets, absent/null/type states for expected nested metadata, policy keys, and up to three move-detail shape summaries. It does not copy policy vectors or arbitrary response payloads.
 
-**Tests added/updated:** producer-shaped successful response fixture; schema validation; schema-to-TypedDict reproducibility; no-results variant and unevaluable classification; absent-versus-null evidence; array-shaped moveDetails; and unavailable optimistic-head object shape.
+**Tests added/updated:** synthetic response fixture transcribed from the inspected serializer's emitted field paths (not captured from a running engine); schema validation; schema-to-TypedDict reproducibility; no-results variant and unevaluable classification; absent-versus-null evidence; array-shaped moveDetails; and unavailable optimistic-head object shape.
 
 **Verification boundary:** producer source paths and field names were inspected on the branch. The branch checkout/build toolchain is not mounted in this execution environment, so Python tests, C++ tests, and live WebSocket rerun have not been executed here. Do not regard the wire schema as ratified until python -m pytest -q passes and one actual response from the running KataGo binary validates against it.
 
@@ -102,3 +102,5 @@
 **Stream-envelope review correction:** analysis warnings are emitted as `{id, field, warning}` messages by the C++ engine and may precede search reports. The WebSocket adapter now preserves them in the returned/audited message list while applying separate response and total-message bounds; the schema boundary validates then filters warning envelopes before visit-stream semantics. Schema mismatch selection unwraps nested `oneOf` contexts to report the deepest field-level failure, and the human error includes the bounded leaf message. The successful-result variant also explicitly excludes the `noResults` discriminator.
 
 **Final static-review correction:** the TypedDict generator and checked-in output now use identical Python literal quoting for enum/string constants; the policy-vector test asserts the current semantic error wording; the Analysis Engine docs describe `moveDetails` as an array and use the child-NN unavailable variant. A WebSocket adapter regression covers a C++-shaped warning envelope arriving before a final response.
+
+**Fixture provenance:** the current Python success fixture is a manually transcribed structural fixture based on the inspected C++ serializer, not a captured runtime JSONL response. Its schema test proves internal consistency between the schema, generated types and validator; only a live response or a captured serializer fixture can prove the deployed producer conforms to that schema.

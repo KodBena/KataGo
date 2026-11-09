@@ -16,7 +16,7 @@ OLD = "kata1-tf3-b11c768-s12002M-d6304M"
 
 
 def _response(*, during: bool, visits: int, triggered: list[int], pending: list[int], unreached: list[int] | None = None):
-    """Producer-shaped diagnostics v1 response from analysis.cpp/searchresults.cpp."""
+    """Synthetic fixture transcribed from the inspected C++ serializer field paths; not a captured engine response."""
     overshoot = [{"target": target, "visits": visits - target} for target in triggered]
     move = {"move": "D4", "visits": 40, "edgeVisits": 50, "order": 0, "playSelectionValue": 0.9}
     return {
@@ -1213,7 +1213,7 @@ def test_configuration_handles_huge_timeout_without_masking_evidence() -> None:
     assert caught.value.evidence.to_dict()["observed"]["finite"] is False
 
 
-def test_diagnostics_v1_schema_and_generated_types_match_producer_fixture() -> None:
+def test_diagnostics_v1_schema_and_generated_types_match_serializer_shape_fixture() -> None:
     from pathlib import Path
 
     from jsonschema import Draft202012Validator
