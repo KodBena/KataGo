@@ -6,6 +6,7 @@ from uuid import uuid4
 from .errors import SanityCheckError, check_error
 from .evidence import CheckOutcome
 from .models import AnalysisPosition, ValidatedAnalysis
+from .protocol.analysis_response import validate_analysis_wire_message
 from .settings import (
     DIAGNOSTIC_POLICY_FIELDS,
     EXPECTED_MODELS,
@@ -59,31 +60,6 @@ def _require_container(
             observed={"actualType": type(value).__name__},
         )
     return value
-
-
-def _contains_key(value: Any, key: str) -> bool:
-    if isinstance(value, Mapping):
-        return key in value or any(_contains_key(child, key) for child in value.values())
-    if isinstance(value, list):
-        return any(_contains_key(child, key) for child in value)
-    return False
-
-
-def _contains_probability_vector(value: Any, expected_length: int) -> bool:
-    if isinstance(value, list):
-        if len(value) == expected_length and all(
-            item is None
-            or (not isinstance(item, bool) and isinstance(item, (int, float)))
-            for item in value
-        ):
-            return True
-        return any(_contains_probability_vector(item, expected_length) for item in value)
-    if isinstance(value, Mapping):
-        return any(
-            _contains_probability_vector(item, expected_length)
-            for item in value.values()
-        )
-    return False
 
 
 def validate_models_response(response: Mapping[str, Any]) -> None:
@@ -276,10 +252,15 @@ def _validate_analysis_stream_impl(
                 observed={"expectedTurn": position.turn, "actualTurn": response.get("turnNumber")},
             )
 
-        actual_model = require_mapping(response.get("model"), f"response[{index}].model")
+        diagnostics = require_mapping(
+            response.get("diagnostics"), f"response[{index}].diagnostics"
+        )
+        actual_model = require_mapping(
+            diagnostics.get("model"), f"response[{index}].diagnostics.model"
+        )
         if actual_model.get("internalName") != model_name:
             fail(
-                f"{request_id}: server attributed response to {actual_model.get('internalName')!r}, "
+                f"{request_id}: diagnostics.model.internalName is {actual_model.get('internalName')!r}, "
                 f"not requested model {model_name!r}.",
                 "model_attribution_mismatch",
                 response_index=index,
@@ -287,26 +268,24 @@ def _validate_analysis_stream_impl(
             )
 
         perspective = require_mapping(
-            response.get("perspective"), f"response[{index}].perspective"
+            diagnostics.get("perspective"), f"response[{index}].diagnostics.perspective"
         )
         if perspective.get("requested") not in {"sideToMove", "white", "black"}:
             fail(
-                f"{request_id}: unexpected requested perspective {perspective.get('requested')!r}.",
+                f"{request_id}: unexpected diagnostics.perspective.requested "
+                f"{perspective.get('requested')!r}.",
                 "invalid_requested_perspective",
                 response_index=index,
                 observed={"requestedPerspective": perspective.get("requested")},
             )
         if perspective.get("resolvedPlayer") not in {"WHITE", "BLACK"}:
             fail(
-                f"{request_id}: invalid resolvedPlayer {perspective.get('resolvedPlayer')!r}.",
+                f"{request_id}: invalid diagnostics.perspective.resolvedPlayer "
+                f"{perspective.get('resolvedPlayer')!r}.",
                 "invalid_resolved_player",
                 response_index=index,
                 observed={"resolvedPlayer": perspective.get("resolvedPlayer")},
             )
-
-        diagnostics = require_mapping(
-            response.get("diagnostics"), f"response[{index}].diagnostics"
-        )
         effective_params = require_mapping(
             diagnostics.get("searchParams"),
             f"response[{index}].diagnostics.searchParams",
@@ -329,54 +308,155 @@ def _validate_analysis_stream_impl(
                 observed={"analysisPVLen": analysis_pv_len},
             )
 
-        policy = require_mapping(diagnostics.get("policy"), f"response[{index}].diagnostics.policy")
-        expected_policy_length = position.board_x_size * position.board_y_size + 1
-        for field in DIAGNOSTIC_POLICY_FIELDS:
-            if field not in policy:
-                fail(
-                    f"{request_id}: diagnostics.policy is missing {field!r}.",
-                    "policy_head_missing",
-                    response_index=index,
-                    observed={"missingPolicyField": field},
-                )
-            policy_value = policy[field]
-            optimistic_status = (
-                policy_value.get("status")
-                if field == "optimisticHead" and isinstance(policy_value, Mapping)
-                else None
+        if response.get("noResults") is True:
+            checkpoint = require_mapping(
+                diagnostics.get("visitCheckpoint"),
+                f"response[{index}].diagnostics.visitCheckpoint",
             )
-            if field == "optimisticHead" and optimistic_status == "unavailable":
-                continue
-            if not _contains_probability_vector(policy_value, expected_policy_length):
+            if checkpoint.get("actualRootVisits") is not None:
                 fail(
-                    f"{request_id}: diagnostics.policy.{field} has no board-width*board-height+1 "
-                    f"probability array (expected {expected_policy_length} entries).",
+                    f"{request_id}: noResults response must have visitCheckpoint.actualRootVisits=null.",
+                    "no_results_has_root_visits",
+                    response_index=index,
+                    observed={"actualRootVisits": checkpoint.get("actualRootVisits")},
+                )
+            fail(
+                f"{request_id}: sampled position returned a valid noResults response; "
+                "the requested search evidence is unavailable.",
+                "analysis_returned_no_results",
+                response_index=index,
+                observed={
+                    "actualRootVisits": None,
+                    "unreachedTargets": ",".join(
+                        str(value) for value in checkpoint.get("unreachedTargets", [])
+                    ),
+                    "moveInfosPresent": "moveInfos" in response,
+                    "rootInfoPresent": "rootInfo" in response,
+                },
+                outcome=CheckOutcome.UNEVALUABLE,
+            )
+
+        policy = require_mapping(
+            diagnostics.get("policy"), f"response[{index}].diagnostics.policy"
+        )
+        if policy.get("status") != "available":
+            fail(
+                f"{request_id}: root policy diagnostics are unavailable.",
+                "root_policy_diagnostics_unavailable",
+                response_index=index,
+                observed={"policyStatus": policy.get("status"), "reason": policy.get("reason")},
+                outcome=CheckOutcome.UNEVALUABLE,
+            )
+        expected_policy_length = position.board_x_size * position.board_y_size + 1
+        ordinary_head = policy.get("ordinaryHead")
+        if ordinary_head is None:
+            fail(
+                f"{request_id}: ordinary policy-head evidence was not captured.",
+                "ordinary_policy_head_unavailable",
+                response_index=index,
+                observed={"ordinaryHead": None, "expectedVectorLength": expected_policy_length},
+                outcome=CheckOutcome.UNEVALUABLE,
+            )
+        if not isinstance(ordinary_head, list) or len(ordinary_head) != expected_policy_length:
+            fail(
+                f"{request_id}: diagnostics.policy.ordinaryHead has an invalid vector length.",
+                "ordinary_policy_vector_invalid",
+                response_index=index,
+                observed={
+                    "expectedVectorLength": expected_policy_length,
+                    "actualType": type(ordinary_head).__name__,
+                    "actualLength": len(ordinary_head) if isinstance(ordinary_head, list) else -1,
+                },
+            )
+        optimistic_head = require_mapping(
+            policy.get("optimisticHead"), f"response[{index}].diagnostics.policy.optimisticHead"
+        )
+        if optimistic_head.get("status") == "available":
+            distribution = optimistic_head.get("distribution")
+            if not isinstance(distribution, list) or len(distribution) != expected_policy_length:
+                fail(
+                    f"{request_id}: optimistic policy-head distribution has an invalid vector length.",
+                    "optimistic_policy_vector_invalid",
+                    response_index=index,
+                    observed={
+                        "expectedVectorLength": expected_policy_length,
+                        "actualType": type(distribution).__name__,
+                        "actualLength": len(distribution) if isinstance(distribution, list) else -1,
+                    },
+                )
+        for field in ("afterOptimismBlend", "effectiveRootPrior"):
+            vector = policy.get(field)
+            if not isinstance(vector, list) or len(vector) != expected_policy_length:
+                fail(
+                    f"{request_id}: diagnostics.policy.{field} has an invalid vector length.",
                     "policy_probability_vector_invalid",
                     response_index=index,
-                    observed={"policyField": field, "expectedVectorLength": expected_policy_length,
-                              "actualValueType": type(policy_value).__name__},
+                    observed={
+                        "policyField": field,
+                        "expectedVectorLength": expected_policy_length,
+                        "actualType": type(vector).__name__,
+                        "actualLength": len(vector) if isinstance(vector, list) else -1,
+                    },
                 )
-        if "passIndex" in policy and policy["passIndex"] != expected_policy_length - 1:
+        if policy.get("passIndex") != expected_policy_length - 1:
             fail(
                 f"{request_id}: policy.passIndex must equal boardWidth*boardHeight.",
                 "policy_pass_index_mismatch",
                 response_index=index,
                 observed={"expectedPassIndex": expected_policy_length - 1,
-                          "actualPassIndex": policy["passIndex"]},
+                          "actualPassIndex": policy.get("passIndex")},
             )
 
-        move_details = require_container(
+        move_details = require_sequence(
             diagnostics.get("moveDetails"), f"response[{index}].diagnostics.moveDetails"
         )
-        for field in MOVE_DETAIL_FIELDS:
-            if not _contains_key(move_details, field):
+        detail_by_move: dict[str, Mapping[str, Any]] = {}
+        for detail_index, detail_value in enumerate(move_details):
+            detail = require_mapping(
+                detail_value, f"response[{index}].diagnostics.moveDetails[{detail_index}]"
+            )
+            move_name = detail.get("move")
+            if not isinstance(move_name, str):
                 fail(
-                    f"{request_id}: diagnostics.moveDetails is missing {field!r}; "
-                    "rootMoves evidence is incomplete.",
-                    "move_detail_field_missing",
+                    f"{request_id}: moveDetails[{detail_index}].move must be a string.",
+                    "move_detail_move_invalid",
                     response_index=index,
-                    observed={"missingMoveDetailField": field},
+                    observed={"detailIndex": detail_index, "actualMoveType": type(move_name).__name__},
                 )
+            if move_name in detail_by_move:
+                fail(
+                    f"{request_id}: diagnostics.moveDetails contains duplicate move {move_name!r}.",
+                    "duplicate_move_detail",
+                    response_index=index,
+                    observed={"move": move_name, "detailIndex": detail_index},
+                )
+            detail_by_move[move_name] = detail
+            child_nn = require_mapping(
+                detail.get("childNN"),
+                f"response[{index}].diagnostics.moveDetails[{detail_index}].childNN",
+            )
+            if not isinstance(child_nn.get("available"), bool):
+                fail(
+                    f"{request_id}: childNN.available must be boolean.",
+                    "child_nn_availability_invalid",
+                    response_index=index,
+                    observed={"move": move_name, "availableType": type(child_nn.get("available")).__name__},
+                )
+            selection = require_mapping(
+                detail.get("selection"),
+                f"response[{index}].diagnostics.moveDetails[{detail_index}].selection",
+            )
+            for field in (
+                "preLcb", "postLcb", "playSelectionValue", "lcbCandidateEligible",
+                "lcbAdjustmentApplied", "utilityLcb", "lcbRadius",
+            ):
+                if field not in selection:
+                    fail(
+                        f"{request_id}: moveDetails[{detail_index}].selection is missing {field!r}.",
+                        "selection_diagnostic_field_missing",
+                        response_index=index,
+                        observed={"move": move_name, "missingField": field},
+                    )
 
         move_infos = require_sequence(response.get("moveInfos"), f"response[{index}].moveInfos")
         if not move_infos:
@@ -386,6 +466,7 @@ def _validate_analysis_stream_impl(
                 response_index=index,
                 observed={"moveInfoCount": 0},
             )
+        move_info_by_move: dict[str, Mapping[str, Any]] = {}
         for move_index, move in enumerate(move_infos):
             move_info = require_mapping(move, f"moveInfos[{move_index}]")
             for field in ("move", "visits", "edgeVisits", "order", "playSelectionValue"):
@@ -421,6 +502,50 @@ def _validate_analysis_stream_impl(
                     response_index=index,
                     observed={"moveIndex": move_index, "actualValue": selection_value},
                 )
+            move_name = move_info.get("move")
+            if not isinstance(move_name, str):
+                fail(
+                    f"{request_id}: moveInfos[{move_index}].move must be a string.",
+                    "move_info_move_invalid",
+                    response_index=index,
+                    observed={"moveIndex": move_index, "actualType": type(move_name).__name__},
+                )
+            if move_name in move_info_by_move:
+                fail(
+                    f"{request_id}: moveInfos contains duplicate move {move_name!r}.",
+                    "duplicate_move_info",
+                    response_index=index,
+                    observed={"move": move_name, "moveIndex": move_index},
+                )
+            move_info_by_move[move_name] = move_info
+
+        if set(detail_by_move) != set(move_info_by_move):
+            fail(
+                f"{request_id}: diagnostics.moveDetails move set does not match moveInfos.",
+                "move_detail_move_set_mismatch",
+                response_index=index,
+                observed={
+                    "moveInfoCount": len(move_info_by_move),
+                    "moveDetailCount": len(detail_by_move),
+                    "moveInfosOnly": ",".join(sorted(set(move_info_by_move) - set(detail_by_move))[:32]),
+                    "moveDetailsOnly": ",".join(sorted(set(detail_by_move) - set(move_info_by_move))[:32]),
+                },
+            )
+        for move_name, detail in detail_by_move.items():
+            selected_value = detail["selection"].get("playSelectionValue")
+            ordinary_value = move_info_by_move[move_name]["playSelectionValue"]
+            if (isinstance(selected_value, bool) or not isinstance(selected_value, (int, float))
+                    or abs(float(selected_value) - float(ordinary_value)) > 1e-8):
+                fail(
+                    f"{request_id}: moveDetails.selection.playSelectionValue disagrees with moveInfos.",
+                    "selection_value_disagreement",
+                    response_index=index,
+                    observed={
+                        "move": move_name,
+                        "selectionPlaySelectionValue": selected_value,
+                        "moveInfoPlaySelectionValue": ordinary_value,
+                    },
+                )
 
         checkpoint = require_mapping(
             diagnostics.get("visitCheckpoint"),
@@ -428,21 +553,6 @@ def _validate_analysis_stream_impl(
         )
         actual_root_visits = checkpoint.get("actualRootVisits")
         root_info = response.get("rootInfo")
-        if response.get("noResults") is True:
-            if actual_root_visits is not None:
-                fail(
-                    f"{request_id}: noResults response must have actualRootVisits=null.",
-                    "no_results_has_root_visits",
-                    response_index=index,
-                    observed={"actualRootVisits": actual_root_visits},
-                )
-            fail(
-                f"{request_id}: sampled position returned noResults.",
-                "analysis_returned_no_results",
-                response_index=index,
-                observed={"actualRootVisits": None},
-                outcome=CheckOutcome.UNEVALUABLE,
-            )
         root = require_mapping(root_info, f"response[{index}].rootInfo")
         root_visits = root.get("visits")
         if (not isinstance(root_visits, int) or isinstance(root_visits, bool)
@@ -636,7 +746,7 @@ def _validate_analysis_stream_impl(
 
 
 def validate_analysis_stream(
-    responses: Sequence[Mapping[str, Any]],
+    responses: Sequence[object],
     *,
     request_id: str,
     model_name: str,
@@ -645,8 +755,19 @@ def validate_analysis_stream(
 ) -> ValidatedAnalysis:
     """Validate one analysis stream and attach evidence even for malformed shapes."""
     try:
+        parsed_responses: list[Mapping[str, Any]] = []
+        for response_index, raw_response in enumerate(responses):
+            parsed = validate_analysis_wire_message(
+                raw_response,
+                request_id=request_id,
+                model_name=model_name,
+                position=position,
+                response_index=response_index,
+            )
+            if parsed is not None:
+                parsed_responses.append(parsed)
         return _validate_analysis_stream_impl(
-            responses,
+            parsed_responses,
             request_id=request_id,
             model_name=model_name,
             position=position,

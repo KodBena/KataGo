@@ -16,15 +16,17 @@ OLD = "kata1-tf3-b11c768-s12002M-d6304M"
 
 
 def _response(*, during: bool, visits: int, triggered: list[int], pending: list[int], unreached: list[int] | None = None):
+    """Producer-shaped diagnostics v1 response from analysis.cpp/searchresults.cpp."""
     overshoot = [{"target": target, "visits": visits - target} for target in triggered]
     move = {"move": "D4", "visits": 40, "edgeVisits": 50, "order": 0, "playSelectionValue": 0.9}
     return {
         "id": "test-analysis",
         "turnNumber": 42,
         "isDuringSearch": during,
-        "model": {"internalName": NEW},
-        "perspective": {"requested": "sideToMove", "resolvedPlayer": "BLACK"},
         "diagnostics": {
+            "schemaVersion": 1,
+            "model": {"internalName": NEW},
+            "perspective": {"requested": "sideToMove", "resolvedPlayer": "BLACK"},
             "searchParams": {
                 "policyOptimism": 0.2,
                 "rootPolicyOptimism": 0.2,
@@ -35,18 +37,32 @@ def _response(*, during: bool, visits: int, triggered: list[int], pending: list[
             },
             "analysisPVLen": 8,
             "policy": {
+                "status": "available",
+                "arrayOrder": "rowMajorBoardPointsThenPass",
+                "boardWidth": 19,
+                "boardHeight": 19,
+                "passIndex": 361,
+                "illegalOrOutOfBoard": "null",
                 "ordinaryHead": [1.0] + [0.0] * 361,
-                "optimisticHead": {"status": "available", "probabilities": [1.0] + [0.0] * 361},
+                "optimisticHead": {"status": "available", "distribution": [1.0] + [0.0] * 361},
                 "afterOptimismBlend": [1.0] + [0.0] * 361,
                 "effectiveRootPrior": [1.0] + [0.0] * 361,
-                "passIndex": 361,
+                "optimism": {"rootCoefficientUsed": 0.2, "configuredRootCoefficient": 0.2, "nonRootCoefficient": 0.2},
+                "effectiveRootPriorProcessing": {"legalMoveFilteringApplied": True},
             },
-            "moveDetails": {
-                "D4": {
-                    "childNN": {"status": "available", "winrate": 0.51},
-                    "selection": {"preLcb": 0.3, "postLcb": 0.9},
-                }
-            },
+            "moveDetails": [{
+                "move": "D4",
+                "childNN": {"available": False, "reason": "childNNOutputUnavailable"},
+                "selection": {
+                    "preLcb": 0.3,
+                    "postLcb": 0.9,
+                    "playSelectionValue": 0.9,
+                    "lcbCandidateEligible": True,
+                    "lcbAdjustmentApplied": True,
+                    "utilityLcb": 0.4,
+                    "lcbRadius": 0.2,
+                },
+            }],
             "visitCheckpoint": {
                 "actualRootVisits": visits,
                 "triggeredTargets": triggered,
@@ -145,7 +161,7 @@ def test_analysis_stream_rejects_root_visit_disagreement() -> None:
 def test_analysis_stream_rejects_missing_child_nn_field() -> None:
     position = AnalysisPosition(17, 19, 19, (), (("B", "D4"),), 42, "tromp-taylor", 7.5, None, "SGF.RU")
     final = _response(during=False, visits=1042, triggered=[500, 1000], pending=[], unreached=[])
-    del final["diagnostics"]["moveDetails"]["D4"]["childNN"]
+    del final["diagnostics"]["moveDetails"][0]["childNN"]
     with pytest.raises(SanityCheckError, match="childNN"):
         validate_analysis_stream(
             [final], request_id="test-analysis", model_name=NEW, position=position
@@ -173,7 +189,11 @@ def test_analysis_stream_rejects_incorrect_policy_vector_length() -> None:
 def test_analysis_stream_allows_missing_optimistic_head_only_when_marked_unavailable() -> None:
     position = AnalysisPosition(17, 19, 19, (), (("B", "D4"),), 42, "tromp-taylor", 7.5, None, "SGF.RU")
     final = _response(during=False, visits=1042, triggered=[500, 1000], pending=[], unreached=[])
-    final["diagnostics"]["policy"]["optimisticHead"] = {"status": "unavailable"}
+    final["diagnostics"]["policy"]["optimisticHead"] = {
+        "status": "unavailable",
+        "reason": "modelHasNoDistinctOptimisticPolicyHead",
+        "distribution": None,
+    }
     result = validate_analysis_stream(
         [final], request_id="test-analysis", model_name=NEW, position=position
     )
@@ -1192,3 +1212,81 @@ def test_configuration_handles_huge_timeout_without_masking_evidence() -> None:
 
     assert caught.value.evidence.failure_code == "timeout_not_finite"
     assert caught.value.evidence.to_dict()["observed"]["finite"] is False
+
+
+def test_diagnostics_v1_schema_and_generated_types_match_producer_fixture() -> None:
+    from pathlib import Path
+
+    from jsonschema import Draft202012Validator
+    from katago_sanity.protocol.analysis_response import _SCHEMA
+    from katago_sanity.protocol.generate_types import render_types
+
+    response = _response(during=False, visits=1042, triggered=[500, 1000], pending=[], unreached=[])
+    Draft202012Validator(_SCHEMA).validate(response)
+    generated = Path(__file__).parents[1] / "katago_sanity" / "protocol_types.py"
+    assert generated.read_text(encoding="utf-8") == render_types(_SCHEMA)
+    assert "model" not in response
+    assert "perspective" not in response
+    assert response["diagnostics"]["model"]["internalName"] == NEW
+
+
+def test_no_results_is_metadata_only_and_yields_unevaluable_measurement() -> None:
+    position = AnalysisPosition(17, 19, 19, (), (("B", "D4"),), 42, "tromp-taylor", 7.5, None, "SGF.RU")
+    no_results = {
+        "id": "test-analysis",
+        "turnNumber": 42,
+        "isDuringSearch": False,
+        "noResults": True,
+        "diagnostics": {
+            "schemaVersion": 1,
+            "model": {"internalName": NEW},
+            "perspective": {"requested": "sideToMove", "resolvedPlayer": "BLACK"},
+            "analysisPVLen": 8,
+            "searchParams": {
+                "policyOptimism": 0.2,
+                "rootPolicyOptimism": 0.2,
+                "useUncertainty": True,
+                "useLcbForSelection": True,
+                "lcbStdevs": 5.0,
+                "minVisitPropForLCB": 0.15,
+            },
+            "visitCheckpoint": {
+                "actualRootVisits": None,
+                "triggeredTargets": [],
+                "overshoot": [],
+                "unreachedTargets": [500, 1000],
+            },
+        },
+    }
+    from jsonschema import Draft202012Validator
+    from katago_sanity.protocol.analysis_response import _SCHEMA
+
+    Draft202012Validator(_SCHEMA).validate(no_results)
+    with pytest.raises(SanityCheckError) as caught:
+        validate_analysis_stream(
+            [no_results], request_id="test-analysis", model_name=NEW, position=position
+        )
+    evidence = caught.value.evidence.to_dict()
+    assert evidence["failureCode"] == "analysis_returned_no_results"
+    assert evidence["outcome"] == "unevaluable"
+    assert evidence["observed"]["actualRootVisits"] is None
+    assert evidence["observed"]["moveInfosPresent"] is False
+    assert evidence["observed"]["rootInfoPresent"] is False
+
+
+def test_schema_mismatch_evidence_distinguishes_absent_and_null_model_fields() -> None:
+    position = AnalysisPosition(17, 19, 19, (), (("B", "D4"),), 42, "tromp-taylor", 7.5, None, "SGF.RU")
+    response = _response(during=False, visits=1042, triggered=[500, 1000], pending=[], unreached=[])
+    del response["diagnostics"]["model"]
+    response["model"] = None
+    with pytest.raises(SanityCheckError) as caught:
+        validate_analysis_stream(
+            [response], request_id="test-analysis", model_name=NEW, position=position
+        )
+    evidence = caught.value.evidence.to_dict()
+    assert evidence["checkId"] == "katago.analysis.response_schema"
+    assert evidence["failureCode"] == "response_schema_unmatched"
+    assert evidence["outcome"] == "unevaluable"
+    assert evidence["examples"][0]["facts"]["diagnosticsModelState"] == "absent"
+    assert evidence["examples"][0]["facts"]["topLevelModelState"] == "null"
+    assert "diagnosticsKeys" in evidence["examples"][0]["facts"]

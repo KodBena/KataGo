@@ -71,3 +71,28 @@
 - The JSONL audit still preserves full KataGo request/response objects as explicitly intended for protocol diagnosis; that raw operational artifact is separately capped at 512 MiB and should be stored/accessed as sensitive research data. The CLI audit-file close emits a structured secondary warning and changes a successful exit to failure if it cannot close cleanly; because a failed audit sink cannot reliably persist its own close error, the evidence is printed to stderr.
 
 **Next checkpoint:** run the updated CLI from the user's machine against the backed-up/production-read-only database and the WebSocket shim, inspect the `run-failed` or `run-complete` JSONL events, and correct any actual integration mismatch. Do not proceed to the full SQLite experiment driver until this sanity-check checkpoint is ratified.
+
+---
+
+## Checkpoint 4 — executable diagnostics response contract and schema-derived types
+
+**Scope:** correct the Python/C++ response-shape mismatch identified by the user's live run. The producer paths were inspected in cpp/command/analysis.cpp, cpp/command/analysisdiagnostics.h, and cpp/search/searchresults.cpp. No MCTS behavior or diagnostics serialization was changed.
+
+**Producer facts established from source:**
+- analysis.cpp attaches makeAnalysisDiagnosticsEnvelope output as the response's diagnostics member.
+- analysisdiagnostics.h places model identity at diagnostics.model.internalName and perspective at diagnostics.perspective.{requested,resolvedPlayer}.
+- searchresults.cpp emits diagnostics.policy with status, arrayOrder, board dimensions, passIndex, policy vectors, optimism and root-prior processing metadata. If root NN output is unavailable, policy status is unavailable; if optimism evidence is unavailable, its object contains status, reason, and distribution=null.
+- diagnostics.moveDetails is an array. Each element identifies move; childNN and selection are optional subobjects controlled by their respective diagnostics options. Selection values are nested under selection, including preLcb, postLcb, and playSelectionValue. Child time-left is serialized as timeLeftTurns.
+- renderNoAnalysis returns a metadata-only noResults response: it includes the diagnostics envelope and visit checkpoint, but no root move/policy/child result fields.
+
+**Implemented:**
+- Added protocol/analysis-response-v1.schema.json as the executable v1 wire contract and protocol/generate_types.py as the deterministic generator for checked-in protocol_types.py TypedDict views.
+- Added a JSON Schema boundary validator. It distinguishes analysis results, metadata-only no-results results, error envelopes, and warning envelopes before the research validator consumes successful analysis reports.
+- Model and perspective attribution now follow exact nested producer paths. Recursive find-a-key-somewhere and find-any-matching-length-array shortcuts were removed.
+- Policy checks inspect named vectors and dimensions. Move details are validated as a list, indexed by their move member, with child-NN availability and nested selection fields. Selection playSelectionValue is compared with the matching moveInfos value.
+- A no-results variant is treated as a valid wire response that makes this research measurement unevaluable; the validator no longer asks it for root moves or policy arrays.
+- A schema mismatch carries bounded structural counterexample evidence: key sets, absent/null/type states for expected nested metadata, policy keys, and up to three move-detail shape summaries. It does not copy policy vectors or arbitrary response payloads.
+
+**Tests added/updated:** producer-shaped successful response fixture; schema validation; schema-to-TypedDict reproducibility; no-results variant and unevaluable classification; absent-versus-null evidence; array-shaped moveDetails; and unavailable optimistic-head object shape.
+
+**Verification boundary:** producer source paths and field names were inspected on the branch. The branch checkout/build toolchain is not mounted in this execution environment, so Python tests, C++ tests, and live WebSocket rerun have not been executed here. Do not regard the wire schema as ratified until python -m pytest -q passes and one actual response from the running KataGo binary validates against it.
