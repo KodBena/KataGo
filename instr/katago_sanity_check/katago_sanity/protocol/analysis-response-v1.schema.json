@@ -637,7 +637,12 @@
           "$ref": "#/$defs/AnalysisResultDiagnostics"
         }
       },
-      "additionalProperties": true
+      "additionalProperties": true,
+      "not": {
+        "required": [
+          "noResults"
+        ]
+      }
     },
     "NoResults": {
       "type": "object",

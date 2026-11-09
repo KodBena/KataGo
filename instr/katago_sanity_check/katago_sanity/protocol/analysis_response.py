@@ -9,7 +9,7 @@ from jsonschema import Draft202012Validator
 from ..errors import check_error
 from ..evidence import CheckOutcome, example_from_facts
 from ..models import AnalysisPosition
-from ..protocol_types import AnalysisWarning, NoResults, AnalysisResult
+from ..protocol_types import NoResults, AnalysisResult
 
 
 _SCHEMA_RESOURCE = files("katago_sanity.protocol").joinpath("analysis-response-v1.schema.json")
@@ -102,20 +102,31 @@ def _raise_schema_mismatch(
         "boardHeight": position.board_y_size,
         "schema": "analysis-response-v1.schema.json",
     }
-    errors = sorted(
-        validator.iter_errors(value),
-        key=lambda error: (len(error.absolute_path), tuple(str(item) for item in error.absolute_path)),
-    )
+    def leaf_errors(errors):
+        for error in errors:
+            if error.context:
+                yield from leaf_errors(error.context)
+            else:
+                yield error
+
+    errors = list(leaf_errors(validator.iter_errors(value)))
     if not errors:
         return
-    first = errors[0]
+    first = sorted(
+        errors,
+        key=lambda error: (
+            -len(error.absolute_path),
+            tuple(str(item) for item in error.absolute_path),
+            str(error.validator),
+        ),
+    )[0]
     schema_path = "/".join(str(item) for item in first.absolute_path) or "$"
     example = example_from_facts(
         f"analysis-response[{response_index}]",
         _response_shape_projection(value),
     )
     raise check_error(
-        f"{request_id}: decoded response does not match KataGo diagnostics v1 schema at {schema_path}.",
+        f"{request_id}: decoded response does not match KataGo diagnostics v1 schema at {schema_path}: {first.message[:120]}.",
         check_id="katago.analysis.response_schema",
         failure_code="response_schema_unmatched",
         outcome=CheckOutcome.UNEVALUABLE,
@@ -133,7 +144,7 @@ def validate_analysis_wire_message(
     model_name: str,
     position: AnalysisPosition,
     response_index: int,
-) -> AnalysisResult | NoResults | AnalysisWarning | None:
+) -> AnalysisResult | NoResults | None:
     """Validate a decoded WebSocket message against the producer's diagnostics v1 schema."""
     context = {
         "requestId": request_id,
@@ -172,7 +183,7 @@ def validate_analysis_wire_message(
             value, request_id=request_id, model_name=model_name, position=position,
             response_index=response_index, validator=_WARNING_VALIDATOR,
         )
-        return cast(AnalysisWarning, value)
+        return None
 
     _raise_schema_mismatch(
         value, request_id=request_id, model_name=model_name, position=position,

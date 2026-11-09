@@ -1289,3 +1289,22 @@ def test_schema_mismatch_evidence_distinguishes_absent_and_null_model_fields() -
     assert evidence["examples"][0]["facts"]["diagnosticsModelState"] == "absent"
     assert evidence["examples"][0]["facts"]["topLevelModelState"] == "null"
     assert "diagnosticsKeys" in evidence["examples"][0]["facts"]
+
+
+def test_analysis_stream_ignores_valid_engine_warning_envelopes() -> None:
+    position = AnalysisPosition(17, 19, 19, (), (("B", "D4"),), 42, "tromp-taylor", 7.5, None, "SGF.RU")
+    warning = {
+        "id": "test-analysis",
+        "field": "rules",
+        "warning": "Rules were not supported by model; using supported rules.",
+    }
+    partial = _response(during=True, visits=517, triggered=[500], pending=[1000])
+    final = _response(during=False, visits=1042, triggered=[1000], pending=[], unreached=[])
+    result = validate_analysis_stream(
+        [warning, partial, final],
+        request_id="test-analysis",
+        model_name=NEW,
+        position=position,
+    )
+    assert result.partial_reports == 1
+    assert result.final_root_visits == 1042

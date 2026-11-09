@@ -736,7 +736,7 @@ def validate_analysis_stream(
                 position=position,
                 response_index=response_index,
             )
-            if parsed is not None:
+            if parsed is not None and "warning" not in parsed:
                 parsed_responses.append(parsed)
         return _validate_analysis_stream_impl(
             parsed_responses,

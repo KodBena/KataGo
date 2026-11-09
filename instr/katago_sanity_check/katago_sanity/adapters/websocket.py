@@ -235,8 +235,22 @@ class WebSocketAnalysisClient:
     ) -> list[dict[str, Any]]:
         await self._send(request)
         responses: list[dict[str, Any]] = []
+        analysis_response_count = 0
+        received_message_count = 0
+        maximum_message_count = MAX_ANALYSIS_RESPONSES + MAX_MESSAGES_PER_FRAME
         while True:
             response = await self._receive_json()
+            received_message_count += 1
+            if received_message_count > maximum_message_count:
+                raise check_error(
+                    "Analysis stream exceeded the configured total message-count limit.",
+                    check_id="transport.websocket.analysis_stream_limit",
+                    failure_code="analysis_message_count_limit_exceeded",
+                    outcome=CheckOutcome.UNEVALUABLE,
+                    context={"requestId": request.get("id"),
+                             "receivedMessageCount": received_message_count},
+                    observed={"maximumMessages": maximum_message_count},
+                )
             self._raise_if_error(response)
             if response.get("id") != request.get("id"):
                 raise check_error(
@@ -248,15 +262,20 @@ class WebSocketAnalysisClient:
                     context={"requestId": request.get("id"), "responseIndex": len(responses)},
                     observed={"actualResponseId": response.get("id")},
                 )
-            if len(responses) >= MAX_ANALYSIS_RESPONSES:
+            if "warning" in response:
+                responses.append(response)
+                continue
+            if analysis_response_count >= MAX_ANALYSIS_RESPONSES:
                 raise check_error(
                     "Analysis stream exceeded the configured response-count limit.",
                     check_id="transport.websocket.analysis_stream_limit",
                     failure_code="analysis_response_count_limit_exceeded",
                     outcome=CheckOutcome.UNEVALUABLE,
-                    context={"requestId": request.get("id"), "receivedResponseCount": len(responses) + 1},
+                    context={"requestId": request.get("id"),
+                             "receivedResponseCount": analysis_response_count + 1},
                     observed={"maximumResponses": MAX_ANALYSIS_RESPONSES},
                 )
+            analysis_response_count += 1
             responses.append(response)
             if response.get("noResults") is True:
                 break
