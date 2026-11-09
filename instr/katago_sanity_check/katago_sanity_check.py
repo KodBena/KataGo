@@ -3,7 +3,12 @@
 
 from katago_sanity import (
     AnalysisPosition,
+    CheckOutcome,
     DecodedSgfGame,
+    EvidenceExample,
+    EvidenceFact,
+    FailureEvidence,
+    ParseFailureSummary,
     RawPositionRecord,
     SanityCheckConfig,
     SanityCheckError,

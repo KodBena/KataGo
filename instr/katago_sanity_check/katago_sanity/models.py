@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from .errors import check_error
+
 
 @dataclass(frozen=True, slots=True)
 class RawPositionRecord:
@@ -56,7 +58,13 @@ class DecodedSgfGame:
 
     def at_turn(self, turn: int) -> AnalysisPosition:
         if turn < 0 or turn > len(self.moves):
-            raise ValueError(f"turn {turn} is outside [0, {len(self.moves)}]")
+            raise check_error(
+                f"turn {turn} is outside [0, {len(self.moves)}]",
+                check_id="sgf.decoded_game.turn_selection",
+                failure_code="selected_turn_out_of_range",
+                context={"positionId": self.position_id, "moveCount": len(self.moves)},
+                observed={"requestedTurn": turn, "minimum": 0, "maximum": len(self.moves)},
+            )
         return AnalysisPosition(
             position_id=self.position_id,
             board_x_size=self.board_x_size,

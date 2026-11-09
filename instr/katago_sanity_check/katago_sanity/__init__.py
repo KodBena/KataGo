@@ -8,6 +8,7 @@ from .analysis import (
 )
 from .config import SanityCheckConfig
 from .errors import SanityCheckError
+from .evidence import CheckOutcome, EvidenceExample, EvidenceFact, FailureEvidence
 from .models import (
     AnalysisPosition,
     DecodedSgfGame,
@@ -15,6 +16,7 @@ from .models import (
     ValidatedAnalysis,
 )
 from .runner import run_sanity_check
+from .sampling import ParseFailureSummary
 from .sgf import (
     _sgf_point_to_gtp,
     decode_sgf_game,
@@ -24,7 +26,12 @@ from .sgf import (
 
 __all__ = [
     "AnalysisPosition",
+    "CheckOutcome",
     "DecodedSgfGame",
+    "EvidenceExample",
+    "EvidenceFact",
+    "FailureEvidence",
+    "ParseFailureSummary",
     "RawPositionRecord",
     "SanityCheckConfig",
     "SanityCheckError",
