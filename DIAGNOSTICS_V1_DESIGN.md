@@ -1,6 +1,6 @@
 # KataGo MCTS Research Diagnostics — Version 1 Design Proposal
 
-**Status: proposed; awaiting user ratification.** This is a design checkpoint only. It does not authorize implementation until the user accepts or requests changes.
+**Status: ratified by the user on 2026-11-09.** This document is the accepted v1 design baseline; subsequent implementation changes are staged into separate bounded checkpoints.
 
 ## 1. Scope and compatibility
 
@@ -81,6 +81,7 @@ Add the special action `query_search_params`, parallel to `query_models` and `qu
     "perspective": "sideToMove",
     "analysisPVLen": 15
   },
+  "startupOnlyParams": ["useEvalCache", "evalCacheMinVisits", "nodeTableShardsPowerOfTwo"],
   "perQueryControls": [
     "maxVisits",
     "rootFpuReductionMax",
@@ -95,7 +96,7 @@ Add the special action `query_search_params`, parallel to `query_models` and `qu
 
 `perQueryControls` identifies the analysis protocol's direct per-request controls plus `overrideSettings`. The action reports startup defaults; it is not a substitute for the exact effective parameters of an individual analysis. For that, every diagnostics-enabled analysis response carries `diagnostics.searchParams`, serialized from that request's final `SearchParams` **after** `overrideSettings` and direct query fields (`maxVisits`, `rootFpuReductionMax`, and `rootPolicyTemperature`) have been applied. This makes the analysis response the authoritative per-query snapshot while `query_search_params` exposes remote startup defaults. The same serializer and field names are used in both places.
 
-The per-query snapshot also includes `analysisPVLen`, which is an analysis-engine setting rather than a `SearchParams` member. Values that cannot be changed after initialization are still reported, clearly identified as startup-only; they are not silently omitted from the server snapshot.
+The per-query snapshot also includes `analysisPVLen`, which is an analysis-engine setting rather than a `SearchParams` member. Values that cannot be changed after initialization are still reported and listed in `startupOnlyParams`; in the current implementation these are `useEvalCache`, `evalCacheMinVisits`, and `nodeTableShardsPowerOfTwo`. They are not silently omitted from the server snapshot.
 
 ## 5. Policy evidence
 

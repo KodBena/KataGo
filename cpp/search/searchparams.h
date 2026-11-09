@@ -189,6 +189,9 @@ struct SearchParams {
   Hash128 getHash() const;
 
   nlohmann::json changeableParametersToJson() const;
+  // Complete snapshot of every SearchParams member, including settings that cannot be changed
+  // after analysis-engine initialization and the normalized human-SL metadata profile.
+  nlohmann::json allParametersToJson() const;
   void printParams(std::ostream& out) const;
 
   //Params to use for testing, with some more recent values representative of more real use (as of Jan 2019)

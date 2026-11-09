@@ -64,6 +64,7 @@ int MainCmds::runtests(const vector<string>& args) {
   ScoreValue::freeTables();
 
   Tests::runInlineConfigTests();
+  Tests::runSearchParamsJsonTests();
   Tests::runNNCacheConfigTests();
   Tests::runNNCachePolicyTests();
   Tests::runNNCacheFrozenTests();

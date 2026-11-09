@@ -5,6 +5,7 @@
 #include "../core/mainargs.h"
 #include "../core/test.h"
 #include "../command/commandline.h"
+#include "../search/searchparams.h"
 
 #include "../distributed/client.h"
 
@@ -12,6 +13,36 @@ using namespace std;
 using namespace TestCommon;
 
 using json = nlohmann::json;
+
+void Tests::runSearchParamsJsonTests() {
+  SearchParams params;
+  const json changeable = params.changeableParametersToJson();
+  json all = params.allParametersToJson();
+
+  // The complete snapshot must preserve every field and value already represented by the
+  // established changeable-parameter serializer.
+  for(auto it = changeable.begin(); it != changeable.end(); ++it) {
+    testAssert(all.find(it.key()) != all.end());
+    testAssert(all[it.key()] == it.value());
+  }
+
+  // These six SearchParams members are intentionally absent from the changeable-parameter JSON.
+  testAssert(all.find("avoidMYTDaggerHackPla") != all.end());
+  testAssert(all.find("avoidRepeatedPatternUtility") != all.end());
+  testAssert(all.find("antiMirror") != all.end());
+  testAssert(all.find("useEvalCache") != all.end());
+  testAssert(all.find("evalCacheMinVisits") != all.end());
+  testAssert(all.find("nodeTableShardsPowerOfTwo") != all.end());
+  testAssert(all["humanSLProfile"]["initialized"] == false);
+
+  params.humanSLProfile = SGFMetadata::getProfile("rank_6d");
+  all = params.allParametersToJson();
+  testAssert(all["humanSLProfile"]["initialized"] == true);
+  testAssert(all["humanSLProfile"]["inverseBRank"] == 4);
+  testAssert(all["humanSLProfile"]["inverseWRank"] == 4);
+  testAssert(all["humanSLProfile"]["gameDate"] == "2020-03-01");
+  testAssert(all["humanSLProfile"]["source"] == SGFMetadata::SOURCE_KGS);
+}
 
 void Tests::runInlineConfigTests() {
   {

@@ -141,6 +141,7 @@ namespace Tests {
 
   //testconfig.cpp
   void runInlineConfigTests();
+  void runSearchParamsJsonTests();
   void runConfigTests(const std::vector<std::string>& args);
   void runParseAllConfigsTest();
   void runTaskParsingTests();

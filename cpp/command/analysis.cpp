@@ -810,6 +810,31 @@ int MainCmds::analysis(const vector<string>& args) {
           input["git_hash"] = Version::getGitRevision();
           pushToWrite(new string(input.dump()));
         }
+        else if(action == "query_search_params") {
+          //One read-only snapshot of the analysis engine's effective startup defaults. The same
+          //SearchParams serializer is also used for per-query diagnostics, so field names and
+          //representations stay consistent between the server defaults and an actual search.
+          input["schemaVersion"] = 1;
+          input["startupDefaults"] = json::object();
+          input["startupDefaults"]["searchParams"] = defaultParams.allParametersToJson();
+          input["startupDefaults"]["perspective"] =
+            defaultPerspective == C_EMPTY ? "sideToMove" :
+            defaultPerspective == P_WHITE ? "white" : "black";
+          input["startupDefaults"]["analysisPVLen"] = analysisPVLen;
+          input["startupOnlyParams"] = json::array({
+            "useEvalCache",
+            "evalCacheMinVisits",
+            "nodeTableShardsPowerOfTwo"
+          });
+          input["perQueryControls"] = json::array({
+            "maxVisits",
+            "rootFpuReductionMax",
+            "rootPolicyTemperature",
+            "analysisPVLen",
+            "overrideSettings"
+          });
+          pushToWrite(new string(input.dump()));
+        }
         else if(action == "query_models") {
           //Every hosted model, searchable ones first in the order they were configured, the human
           //companion last -- so with one model and no -human-model this is the same one entry it
@@ -1028,7 +1053,7 @@ int MainCmds::analysis(const vector<string>& args) {
           }
         }
         else {
-          reportError("'action' field must be 'query_version' or 'query_models' or 'clear_cache' or 'cache_attach' or 'cache_detach' or 'cache_dump' or 'cache_stats' or 'terminate' or 'terminate_all'");
+          reportError("'action' field must be 'query_version', 'query_search_params', 'query_models', 'clear_cache', 'cache_attach', 'cache_detach', 'cache_dump', 'cache_stats', 'terminate' or 'terminate_all'");
         }
 
         continue;

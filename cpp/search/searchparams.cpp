@@ -529,6 +529,52 @@ json SearchParams::changeableParametersToJson() const {
   return ret;
 }
 
+json SearchParams::allParametersToJson() const {
+  // Preserve the existing changeable-parameter representation and add the fields it deliberately
+  // omits. This method is for read-only snapshots; changeableParametersToJson() retains its
+  // existing semantics for callers that expose only dynamically changeable settings.
+  json ret = changeableParametersToJson();
+
+  ret["avoidMYTDaggerHackPla"] = (int)avoidMYTDaggerHackPla;
+  ret["avoidRepeatedPatternUtility"] = avoidRepeatedPatternUtility;
+  ret["antiMirror"] = antiMirror;
+  ret["useEvalCache"] = useEvalCache;
+  ret["evalCacheMinVisits"] = evalCacheMinVisits;
+  ret["nodeTableShardsPowerOfTwo"] = nodeTableShardsPowerOfTwo;
+
+  // Keep the complete normalized metadata that will be supplied to a human-SL model. The
+  // original config spelling is not retained in SearchParams, but these are the effective values
+  // that determine the profile's metadata features.
+  json profile;
+  profile["initialized"] = humanSLProfile.initialized;
+  profile["inverseBRank"] = humanSLProfile.inverseBRank;
+  profile["inverseWRank"] = humanSLProfile.inverseWRank;
+  profile["bIsUnranked"] = humanSLProfile.bIsUnranked;
+  profile["wIsUnranked"] = humanSLProfile.wIsUnranked;
+  profile["bRankIsUnknown"] = humanSLProfile.bRankIsUnknown;
+  profile["wRankIsUnknown"] = humanSLProfile.wRankIsUnknown;
+  profile["bIsHuman"] = humanSLProfile.bIsHuman;
+  profile["wIsHuman"] = humanSLProfile.wIsHuman;
+  profile["gameIsUnrated"] = humanSLProfile.gameIsUnrated;
+  profile["gameRatednessIsUnknown"] = humanSLProfile.gameRatednessIsUnknown;
+  profile["tcIsUnknown"] = humanSLProfile.tcIsUnknown;
+  profile["tcIsNone"] = humanSLProfile.tcIsNone;
+  profile["tcIsAbsolute"] = humanSLProfile.tcIsAbsolute;
+  profile["tcIsSimple"] = humanSLProfile.tcIsSimple;
+  profile["tcIsByoYomi"] = humanSLProfile.tcIsByoYomi;
+  profile["tcIsCanadian"] = humanSLProfile.tcIsCanadian;
+  profile["tcIsFischer"] = humanSLProfile.tcIsFischer;
+  profile["mainTimeSeconds"] = humanSLProfile.mainTimeSeconds;
+  profile["periodTimeSeconds"] = humanSLProfile.periodTimeSeconds;
+  profile["byoYomiPeriods"] = humanSLProfile.byoYomiPeriods;
+  profile["canadianMoves"] = humanSLProfile.canadianMoves;
+  profile["gameDate"] = humanSLProfile.gameDate.toString();
+  profile["source"] = humanSLProfile.source;
+  ret["humanSLProfile"] = profile;
+
+  return ret;
+}
+
 Hash128 SearchParams::getHash() const {
   // Build on changeableParametersToJson, but fold in the parameters it deliberately omits so that this
   // hash reflects *all* parameters (any of which can affect cached search results). If a new parameter is

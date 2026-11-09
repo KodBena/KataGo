@@ -609,6 +609,62 @@ Example:
 {"action":"query_version","git_hash":"0b0c29750fd351a8364440a2c9c83dc50195c05b","id":"foo","version":"1.6.1"}
 ```
 
+#### query_search_params
+Requests a versioned snapshot of the analysis engine's startup-loaded search parameters. This action does not start a search.
+
+Required fields:
+
+   * `id (string)`: Required. An arbitrary string identifier for this query.
+   * `action (string)`: Required. Must be `query_search_params`.
+
+Example request:
+
+```json
+{"id":"params-1","action":"query_search_params"}
+```
+
+The response echoes the request and adds:
+
+   * `schemaVersion (integer)`: The response schema version, currently `1`.
+   * `startupDefaults.searchParams (object)`: A complete snapshot of the analysis engine's effective startup `SearchParams`, after config loading and analysis-mode defaults have been applied.
+   * `startupDefaults.perspective (string)`: The configured default analysis perspective: `sideToMove`, `white`, or `black`.
+   * `startupDefaults.analysisPVLen (integer)`: The configured default PV length.
+   * `startupOnlyParams (array of strings)`: Names of settings that are reported in `searchParams` but cannot be changed by per-query `overrideSettings` after initialization. In schema version 1 these are `useEvalCache`, `evalCacheMinVisits`, and `nodeTableShardsPowerOfTwo`.
+   * `perQueryControls (array of strings)`: Direct per-query controls that can change the startup defaults for an individual analysis, together with the general `overrideSettings` mechanism. In schema version 1 this lists `maxVisits`, `rootFpuReductionMax`, `rootPolicyTemperature`, `analysisPVLen`, and `overrideSettings`.
+
+`startupDefaults.searchParams` uses the existing JSON parameter names from `SearchParams::changeableParametersToJson()` wherever available, and adds every parameter omitted by that method so the snapshot covers every `SearchParams` member. `numThreads` is represented using the established config name `numSearchThreads`. The snapshot includes the startup-only eval-cache and node-table settings as well as `avoidMYTDaggerHackPla`, `avoidRepeatedPatternUtility`, and `antiMirror`.
+
+The `humanSLProfile` member is a normalized object containing the effective `SGFMetadata` fields used by a human-SL model, rather than the original config-file spelling. Its `gameDate` is represented as `YYYY-MM-DD`; `source` is the numeric `SGFMetadata` source value. An uninitialized profile is explicitly reported with `initialized: false`.
+
+This action reports startup defaults, not the values of an already-running or hypothetical per-query override. When MCTS research diagnostics are enabled, the individual analysis response reports the same complete `SearchParams` snapshot after that query's `overrideSettings` and direct parameter controls have been applied. A remote research driver can therefore discover server defaults without reading a config file on the server machine, and can use the per-analysis snapshot to know exactly what a particular search used.
+
+Example response (abbreviated):
+
+```json
+{
+  "id": "params-1",
+  "action": "query_search_params",
+  "schemaVersion": 1,
+  "startupDefaults": {
+    "searchParams": {
+      "policyOptimism": 0.0,
+      "rootPolicyOptimism": 0.0,
+      "useLcbForSelection": false,
+      "useEvalCache": false,
+      "evalCacheMinVisits": 100,
+      "nodeTableShardsPowerOfTwo": 16,
+      "humanSLProfile": {"initialized": false}
+    },
+    "perspective": "sideToMove",
+    "analysisPVLen": 15
+  },
+  "startupOnlyParams": ["useEvalCache", "evalCacheMinVisits", "nodeTableShardsPowerOfTwo"],
+  "perQueryControls": ["maxVisits", "rootFpuReductionMax", "rootPolicyTemperature", "analysisPVLen", "overrideSettings"]
+}
+```
+
+The `searchParams` object in the real response contains the complete parameter set; only representative entries are shown above.
+
 #### clear_cache
 Requests that KataGo empty its neural net cache. Required fields:
 
