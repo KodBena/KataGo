@@ -104,3 +104,13 @@
 **Final static-review correction:** the TypedDict generator and checked-in output now use identical Python literal quoting for enum/string constants; the policy-vector test asserts the current semantic error wording; the Analysis Engine docs describe `moveDetails` as an array and use the child-NN unavailable variant. A WebSocket adapter regression covers a C++-shaped warning envelope arriving before a final response.
 
 **Fixture provenance:** the current Python success fixture is a manually transcribed structural fixture based on the inspected C++ serializer, not a captured runtime JSONL response. Its schema test proves internal consistency between the schema, generated types and validator; only a live response or a captured serializer fixture can prove the deployed producer conforms to that schema.
+
+---
+
+## Follow-up fix — compatibility facade imports
+
+**Trigger:** the first local test collection after Checkpoint 4 failed before executing tests because `katago_sanity_check.py` still imported `_contains_key`, `_contains_probability_vector`, and `_require_container` from `katago_sanity.analysis`, even though Checkpoint 4 removed those recursive/container helpers. The facade also imported the now-removed `DIAGNOSTIC_POLICY_FIELDS` and `MOVE_DETAIL_FIELDS` settings constants.
+
+**Fix:** removed those obsolete facade imports. Kept the still-existing `_require_mapping` and `_require_sequence` helper re-exports, and retained the still-authoritative `EXPECTED_MODELS`, `RESEARCH_PARAM_FIELDS`, and `VISIT_TARGETS` settings imports.
+
+**Verification:** statically checked the facade against the current `analysis.py` and `settings.py` definitions. A fresh `python -m pytest -q` run is still required; this commit resolves the reported collection-time `ImportError`, but does not claim the full suite passes.
