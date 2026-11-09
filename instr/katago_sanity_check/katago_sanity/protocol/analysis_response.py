@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 from importlib.resources import files
+from collections.abc import Iterable, Iterator
 from typing import Any, Mapping, cast
 
 from jsonschema import Draft202012Validator
+from jsonschema.exceptions import ValidationError
 
 from ..errors import check_error
 from ..evidence import CheckOutcome, example_from_facts
@@ -102,7 +104,7 @@ def _raise_schema_mismatch(
         "boardHeight": position.board_y_size,
         "schema": "analysis-response-v1.schema.json",
     }
-    def leaf_errors(errors):
+    def leaf_errors(errors: Iterable[ValidationError]) -> Iterator[ValidationError]:
         for error in errors:
             if error.context:
                 yield from leaf_errors(error.context)

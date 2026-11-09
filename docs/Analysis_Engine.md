@@ -574,7 +574,9 @@ The v1 payload has the following shape (arrays abbreviated). Its executable JSON
     "analysisPVLen": 15,
     "searchParams": {},
     "policy": {
+      "status": "available",
       "arrayOrder": "rowMajorBoardPointsThenPass",
+      "illegalOrOutOfBoard": "null",
       "boardWidth": 19,
       "boardHeight": 19,
       "passIndex": 361,
@@ -595,7 +597,7 @@ The v1 payload has the following shape (arrays abbreviated). Its executable JSON
     "moveDetails": [
       {
         "move": "Q16",
-        "childNN": { "available": true, "perspective": "BLACK" },
+        "childNN": { "available": false, "reason": "childNNOutputUnavailable" },
         "selection": {
           "preLcb": 12.0,
           "postLcb": 18.0,
@@ -626,13 +628,13 @@ The existing `moveInfos` and `rootInfo` values continue to use the analysis pers
 
    * `arrayOrder`: Board points in row-major order from top-left, followed by pass. `passIndex` is `boardWidth * boardHeight`. Illegal board points are JSON `null`; the pass entry is always the final element.
    * `ordinaryHead`: The ordinary/base head distribution after independent post-processing with the same legal-move mask, NN policy temperature, output scaling, and passing rule used by the normal evaluator. It is not a raw-logit array.
-   * `optimisticHead`: An object with `status` and `distribution`. `status: "unavailable"` with a reason is returned when the model has no distinct optimistic head; the ordinary head is never duplicated as a substitute.
+   * `optimisticHead`: An object with `status` and `distribution`. `status: "unavailable"` with a reason is returned when evidence was not captured or the model has no distinct optimistic head; the ordinary head is never duplicated as a substitute.
    * `afterOptimismBlend`: The actual policy distribution after KataGo's optimism blend. The model blends the head logits before softmax; this field is the resulting distribution used as the pre-root-transform policy.
    * `effectiveRootPrior`: The actual root prior after root-specific policy temperature, Dirichlet noise, avoid-move rescaling, and root-hint processing where those transformations apply. It is separate from `afterOptimismBlend`.
    * `optimism.rootCoefficientUsed`: The coefficient actually used for this root NN evaluation. `configuredRootCoefficient` and `nonRootCoefficient` report the effective root and non-root search settings.
    * `effectiveRootPriorProcessing`: Describes the common filtering/temperature and root-specific transformations. `wideRootNoise` is reported separately because that search-time weighting is not baked into the prior array (`wideRootNoiseIsIncludedInEffectivePrior` is false). `rootArrayContainsPostRootTransforms` indicates whether the NN output carries a separately materialized root-transformed array.
 
-`diagnostics.moveDetails` is present when either move-specific switch is enabled. It contains one entry per reported immediate root move, keyed by `move`:
+`diagnostics.moveDetails` is present when either move-specific switch is enabled. It is an array with one entry per reported immediate root move; each entry identifies the move in its `move` member:
 
    * `childNN.available`: Whether the immediate child node has an NN output. If false, `reason` explains that it is unavailable; searched values are never substituted for a missing raw NN prediction.
    * `childNN.perspective`: The same concrete report perspective used by `moveInfos` and `rootInfo`.

@@ -13,15 +13,19 @@ SCHEMA_PATH = Path(__file__).with_name("analysis-response-v1.schema.json")
 OUTPUT_PATH = Path(__file__).resolve().parents[1] / "protocol_types.py"
 
 
+def _python_literal(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False) if isinstance(value, str) else repr(value)
+
+
 def _type_expr(spec: dict[str, Any]) -> str:
     if "$ref" in spec:
         return spec["$ref"].rsplit("/", 1)[-1]
     if "const" in spec:
-        return f"Literal[{spec['const']!r}]"
+        return f"Literal[{_python_literal(spec['const'])}]"
     if "allOf" in spec:
         return " | ".join(f"({_type_expr(item)})" for item in spec["allOf"])
     if "enum" in spec:
-        values = ", ".join(repr(value) for value in spec["enum"])
+        values = ", ".join(_python_literal(value) for value in spec["enum"])
         return f"Literal[{values}]"
     for union_key in ("oneOf", "anyOf"):
         if union_key in spec:

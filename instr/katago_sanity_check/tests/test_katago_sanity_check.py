@@ -179,7 +179,7 @@ def test_analysis_stream_rejects_incorrect_policy_vector_length() -> None:
     position = AnalysisPosition(17, 19, 19, (), (("B", "D4"),), 42, "tromp-taylor", 7.5, None, "SGF.RU")
     final = _response(during=False, visits=1042, triggered=[500, 1000], pending=[], unreached=[])
     final["diagnostics"]["policy"]["ordinaryHead"] = [1.0, 0.0]
-    with pytest.raises(SanityCheckError, match="probability array"):
+    with pytest.raises(SanityCheckError, match="vector length"):
         validate_analysis_stream(
             [final], request_id="test-analysis", model_name=NEW, position=position
         )
@@ -1308,3 +1308,31 @@ def test_analysis_stream_ignores_valid_engine_warning_envelopes() -> None:
     )
     assert result.partial_reports == 1
     assert result.final_root_visits == 1042
+
+
+def test_websocket_analysis_stream_preserves_warning_before_result() -> None:
+    import asyncio
+    import json
+
+    from katago_sanity.adapters.websocket import WebSocketAnalysisClient
+
+    warning = {
+        "id": "req",
+        "field": "rules",
+        "warning": "Rules were not supported; using the model-supported rules.",
+    }
+    final = {"id": "req", "isDuringSearch": False}
+
+    class FakeWebSocket:
+        def __init__(self):
+            self.frames = iter((json.dumps(warning), json.dumps(final)))
+
+        async def send(self, _message):
+            return None
+
+        async def recv(self):
+            return next(self.frames)
+
+    client = WebSocketAnalysisClient(FakeWebSocket(), timeout_seconds=1)
+    responses = asyncio.run(client.request_analysis({"id": "req"}))
+    assert responses == [warning, final]
