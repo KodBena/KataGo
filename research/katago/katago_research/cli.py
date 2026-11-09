@@ -76,7 +76,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--timeout", type=float, default=300.0, help="Seconds without a WS response before failing.")
     parser.add_argument("--default-rules", default="tromp-taylor", help="Rules fallback when SGF/game_source has no rules.")
     parser.add_argument("--seed", type=int, default=None, help="Optional RNG seed for selecting sample turns and ordering.")
-    parser.add_argument("--output", default="katago-sanity-check.jsonl", help="Append-only raw checkpoint log.")
+    parser.add_argument("--output", default="cauldron/sanity_check/katago-sanity-check.jsonl", help="Append-only raw checkpoint log.")
     return parser
 
 def main() -> int:

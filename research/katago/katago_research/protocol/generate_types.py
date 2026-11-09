@@ -1,7 +1,7 @@
 """Generate Python TypedDict response views from the canonical JSON Schema.
 
-Run from instr/katago_sanity_check:
-    python -m katago_sanity.protocol.generate_types
+Run from research/katago:
+    python -m katago_research.protocol.generate_types
 """
 from __future__ import annotations
 

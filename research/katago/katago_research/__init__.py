@@ -1,4 +1,4 @@
-"""Reusable components for the KataGo diagnostics sanity check."""
+"""Reusable components for KataGo research and diagnostics tools."""
 
 from .analysis import (
     build_analysis_request,

@@ -1,4 +1,4 @@
-# Work log — KataGo diagnostics sanity check
+# Work log — KataGo research workspace
 
 ## Checkpoint 1 — implementation and offline contract tests
 
@@ -126,3 +126,20 @@
 The unexpected-accessor test now uses a schema-valid successful response wrapped in the accessor that raises on `get("isDuringSearch")`. This ensures the failure occurs in the downstream semantic validator and exercises the intended `validator_unexpected_exception` evidence path, rather than being pre-empted by missing required fields in the schema.
 
 **Verification:** the changes are aligned with the observed two failures; a fresh local `python -m pytest -q` run is needed to confirm the suite is green. No production schema constraints were weakened.
+
+
+## Checkpoint 5 — live wire conformance and workspace consolidation
+
+**Live evidence:** the user ran the updated sanity check against the live read-only PostgreSQL source and KataGo WebSocket shim. The retained witness is `cauldron/sanity_check/protocol-live-2026-11-09.jsonl`. It records a completed run for one sampled position (database ID 19593, turn 24, 19×19, Tromp-Taylor, komi 7.5) against both configured models. Each analysis emitted two partial reports, finished at 1,211 root visits, triggered both requested targets (500 and 1,000), and had no unreached targets. The terminal `run-complete` event reports `status: passed` and two validated analyses.
+
+**What this establishes:** the deployed engine's decoded response stream passed the Python v1 schema/semantic contract for this sampled position and both models; the WebSocket warning/response handling and visit-checkpoint accounting completed end-to-end. This is a one-position protocol-conformance observation, not evidence that the visit-selection anomaly exists, nor a statistically representative model comparison.
+
+**Workspace consolidation:**
+- Renamed the former `instr/` workspace to `research/`; this directory is intended to hold investigation projects rather than only the first instrumentation script.
+- Renamed the project home from `instr/katago_sanity_check/` to `research/katago/`.
+- Renamed the import package from `katago_sanity` to `katago_research`, so its name describes reusable research components rather than the first command that used them.
+- Renamed the executable entry point to `sanity_check.py`; tests import package APIs directly rather than relying on a launcher-as-facade.
+- Kept `cauldron/` as the evidence/witness area and retained the live JSONL artifact there. The default audit output now goes under `cauldron/sanity_check/`.
+- Updated schema-resource lookup, schema identifier, generated-types instructions, test imports, dependency/test configuration, and project documentation to follow the new names.
+
+**Verification boundary:** the live integration run above was executed by the user against their environment. The user also reported that the offline test suite passed before this path-only consolidation. The package/path consolidation itself has not been executed in a local checkout here; a fresh `pytest -q` and CLI `--help` run from `research/katago/` are still required after the move. No research/statistical analysis has been started; position tagging can proceed independently against the retained utilities and evidence.

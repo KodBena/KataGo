@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from katago_sanity_check import (
+from katago_research import (
     AnalysisPosition,
     SanityCheckError,
     build_analysis_request,
@@ -79,7 +79,7 @@ def test_audit_log_file_is_private_on_posix(tmp_path) -> None:
     import os
     import stat
 
-    from katago_sanity.audit import JsonlAuditLog
+    from katago_research.audit import JsonlAuditLog
 
     if os.name != "posix":
         pytest.skip("POSIX file modes are not meaningful on this platform")
@@ -168,7 +168,7 @@ def test_analysis_stream_rejects_missing_child_nn_field() -> None:
 
 
 def test_sgf_to_gtp_coordinate_conversion_skips_i_and_flips_rows() -> None:
-    from katago_sanity_check import _sgf_point_to_gtp
+    from katago_research import _sgf_point_to_gtp
 
     assert _sgf_point_to_gtp((0, 0), 19, 19) == "A19"
     assert _sgf_point_to_gtp((18, 18), 19, 19) == "T1"
@@ -227,7 +227,7 @@ def test_sgfmill_integer_board_size_is_decoded_as_square_board(monkeypatch) -> N
     )
     monkeypatch.setitem(sys.modules, "sgfmill", sgfmill_module)
 
-    from katago_sanity_check import RawPositionRecord, parse_sgf_position
+    from katago_research import RawPositionRecord, parse_sgf_position
     import random
 
     position = parse_sgf_position(
@@ -278,8 +278,8 @@ def test_sgf_decode_is_turn_independent_and_turn_selection_is_explicit(monkeypat
     )
     monkeypatch.setitem(sys.modules, "sgfmill", sgfmill_module)
 
-    from katago_sanity import decode_sgf_game, select_analysis_position
-    from katago_sanity_check import RawPositionRecord
+    from katago_research import decode_sgf_game, select_analysis_position
+    from katago_research import RawPositionRecord
 
     decoded = decode_sgf_game(
         RawPositionRecord(position_id=456, sgf="(;FF[4]GM[1]SZ[19];B[dc])", ruleset=None),
@@ -333,7 +333,7 @@ def test_sgf_syntax_failure_captures_structured_evidence_without_raw_sgf(monkeyp
     sgfmill_module.sgf = SimpleNamespace(Sgf_game=FakeSgfGame)
     monkeypatch.setitem(sys.modules, "sgfmill", sgfmill_module)
 
-    from katago_sanity import RawPositionRecord, decode_sgf_game
+    from katago_research import RawPositionRecord, decode_sgf_game
 
     with pytest.raises(SanityCheckError, match="SGF syntax parsing failed") as caught:
         decode_sgf_game(
@@ -367,7 +367,7 @@ def test_sgf_board_size_failure_preserves_internal_api_error_signature(monkeypat
     )
     monkeypatch.setitem(sys.modules, "sgfmill", sgfmill_module)
 
-    from katago_sanity import RawPositionRecord, decode_sgf_game
+    from katago_research import RawPositionRecord, decode_sgf_game
 
     with pytest.raises(SanityCheckError) as caught:
         decode_sgf_game(
@@ -387,9 +387,9 @@ def test_sgf_board_size_failure_preserves_internal_api_error_signature(monkeypat
 def test_unexpected_sampling_decoder_error_redacts_sgf_derived_exception_text(monkeypatch) -> None:
     import random
 
-    from katago_sanity.models import RawPositionRecord
-    from katago_sanity.sampling import sample_analysis_positions
-    import katago_sanity.sampling as sampling
+    from katago_research.models import RawPositionRecord
+    from katago_research.sampling import sample_analysis_positions
+    import katago_research.sampling as sampling
 
     private_marker = "PRIVATE-SGF-COMMENT-DO-NOT-LOG"
 
@@ -433,8 +433,8 @@ def test_sampling_failure_preserves_counterexamples_seed_and_truncation(monkeypa
     sgfmill_module.sgf = SimpleNamespace(Sgf_game=FakeSgfGame)
     monkeypatch.setitem(sys.modules, "sgfmill", sgfmill_module)
 
-    from katago_sanity.sampling import sample_analysis_positions
-    from katago_sanity.models import RawPositionRecord
+    from katago_research.sampling import sample_analysis_positions
+    from katago_research.models import RawPositionRecord
 
     class FakeSource:
         def sample(self, limit):
@@ -499,7 +499,7 @@ def test_run_failure_audit_preserves_same_structured_evidence(monkeypatch) -> No
     sgfmill_module.sgf = SimpleNamespace(Sgf_game=FakeSgfGame)
     monkeypatch.setitem(sys.modules, "sgfmill", sgfmill_module)
 
-    from katago_sanity import SanityCheckConfig, RawPositionRecord, run_sanity_check
+    from katago_research import SanityCheckConfig, RawPositionRecord, run_sanity_check
 
     class FakeSource:
         def sample(self, limit):
@@ -573,7 +573,7 @@ def test_malformed_visit_checkpoint_is_unevaluable_with_stream_context() -> None
 
 
 def test_evidence_text_is_bounded_and_credentials_are_redacted() -> None:
-    from katago_sanity.evidence import CheckOutcome, make_evidence
+    from katago_research.evidence import CheckOutcome, make_evidence
 
     evidence = make_evidence(
         check_id="test.check",
@@ -593,7 +593,7 @@ def test_evidence_text_is_bounded_and_credentials_are_redacted() -> None:
 
 
 def test_configuration_precondition_failure_has_structured_evidence() -> None:
-    from katago_sanity import SanityCheckConfig
+    from katago_research import SanityCheckConfig
 
     with pytest.raises(SanityCheckError, match="samples must be at least 1") as caught:
         SanityCheckConfig(
@@ -642,8 +642,8 @@ def test_successful_sampling_reports_bounded_nonfatal_parse_failures(monkeypatch
     sgfmill_module.sgf = SimpleNamespace(Sgf_game=FakeSgfGame)
     monkeypatch.setitem(sys.modules, "sgfmill", sgfmill_module)
 
-    from katago_sanity.sampling import sample_analysis_positions
-    from katago_sanity.models import RawPositionRecord
+    from katago_research.sampling import sample_analysis_positions
+    from katago_research.models import RawPositionRecord
 
     class FakeSource:
         def sample(self, limit):
@@ -673,8 +673,8 @@ def test_successful_sampling_reports_bounded_nonfatal_parse_failures(monkeypatch
 
 
 def test_sgf_input_size_limit_is_an_unevaluable_resource_failure() -> None:
-    from katago_sanity import RawPositionRecord, decode_sgf_game
-    from katago_sanity.settings import MAX_SGF_CHARACTERS
+    from katago_research import RawPositionRecord, decode_sgf_game
+    from katago_research.settings import MAX_SGF_CHARACTERS
 
     oversized = "x" * (MAX_SGF_CHARACTERS + 1)
     with pytest.raises(SanityCheckError, match="exceeds the configured input-size limit") as caught:
@@ -694,8 +694,8 @@ def test_sgf_input_size_limit_is_an_unevaluable_resource_failure() -> None:
 
 
 def test_audit_log_size_limit_has_structured_evidence(tmp_path, monkeypatch) -> None:
-    import katago_sanity.audit as audit_module
-    from katago_sanity.audit import JsonlAuditLog
+    import katago_research.audit as audit_module
+    from katago_research.audit import JsonlAuditLog
 
     monkeypatch.setattr(audit_module, "MAX_AUDIT_BYTES", 64)
     audit = JsonlAuditLog(tmp_path / "bounded.jsonl")
@@ -745,7 +745,7 @@ def test_postgres_disposal_failure_does_not_mask_primary_read_evidence(monkeypat
     sqlalchemy.text = lambda value: value
     monkeypatch.setitem(sys.modules, "sqlalchemy", sqlalchemy)
 
-    from katago_sanity.adapters.postgres import PostgresPositionSource
+    from katago_research.adapters.postgres import PostgresPositionSource
 
     with pytest.raises(SanityCheckError, match="Could not read random SGFs") as caught:
         PostgresPositionSource("postgresql://localhost/unused").sample(24)
@@ -801,7 +801,7 @@ def test_postgres_disposal_failure_after_success_has_its_own_evidence(monkeypatc
     sqlalchemy.text = lambda value: value
     monkeypatch.setitem(sys.modules, "sqlalchemy", sqlalchemy)
 
-    from katago_sanity.adapters.postgres import PostgresPositionSource
+    from katago_research.adapters.postgres import PostgresPositionSource
 
     with pytest.raises(SanityCheckError, match="Could not dispose the PostgreSQL client") as caught:
         PostgresPositionSource("postgresql://localhost/unused").sample(24)
@@ -816,7 +816,7 @@ def test_websocket_connect_failure_does_not_echo_url_path_or_query_token(monkeyp
     import sys
     from types import ModuleType
 
-    from katago_sanity.adapters.websocket import WebSocketAnalysisClient
+    from katago_research.adapters.websocket import WebSocketAnalysisClient
 
     secret = "VERY-PRIVATE-TOKEN"
     private_path = "/private/account/path"
@@ -855,8 +855,8 @@ def test_websocket_frame_message_buffer_is_bounded() -> None:
     import asyncio
     import json
 
-    from katago_sanity.adapters.websocket import WebSocketAnalysisClient
-    from katago_sanity.settings import MAX_MESSAGES_PER_FRAME
+    from katago_research.adapters.websocket import WebSocketAnalysisClient
+    from katago_research.settings import MAX_MESSAGES_PER_FRAME
 
     class FakeWebSocket:
         async def send(self, _message):
@@ -882,9 +882,9 @@ def test_websocket_frame_message_buffer_is_bounded() -> None:
 def test_analysis_transport_failure_is_enriched_with_position_and_model_context() -> None:
     import asyncio
 
-    from katago_sanity.engine_workflow import analyze_position_for_models
-    from katago_sanity.evidence import CheckOutcome
-    from katago_sanity.errors import check_error
+    from katago_research.engine_workflow import analyze_position_for_models
+    from katago_research.evidence import CheckOutcome
+    from katago_research.errors import check_error
 
     position = AnalysisPosition(
         1701, 19, 19, (), (("B", "D4"),), 1, "tromp-taylor", 7.5, None, "SGF.RU"
@@ -922,7 +922,7 @@ def test_analysis_transport_failure_is_enriched_with_position_and_model_context(
 
 
 def test_evidence_rejects_lazy_iterables_and_declares_display_truncation() -> None:
-    from katago_sanity.evidence import (
+    from katago_research.evidence import (
         EvidenceExample,
         EvidenceFact,
         make_evidence,
@@ -984,9 +984,9 @@ def test_run_failed_audit_event_preserves_secondary_adapter_evidence() -> None:
     import asyncio
     from pathlib import Path
 
-    from katago_sanity import SanityCheckConfig, run_sanity_check
-    from katago_sanity.errors import check_error
-    from katago_sanity.evidence import CheckOutcome
+    from katago_research import SanityCheckConfig, run_sanity_check
+    from katago_research.errors import check_error
+    from katago_research.evidence import CheckOutcome
 
     primary = check_error(
         "database read failed",
@@ -1045,9 +1045,9 @@ def test_audit_sink_failure_evidence_is_preserved_on_stderr(capsys) -> None:
     import asyncio
     from pathlib import Path
 
-    from katago_sanity import SanityCheckConfig, run_sanity_check
-    from katago_sanity.errors import check_error
-    from katago_sanity.evidence import CheckOutcome
+    from katago_research import SanityCheckConfig, run_sanity_check
+    from katago_research.errors import check_error
+    from katago_research.evidence import CheckOutcome
 
     class FailingSource:
         def sample(self, _limit):
@@ -1127,13 +1127,13 @@ def test_unexpected_validator_exception_still_has_request_and_position_evidence(
 def test_cli_argument_parse_failure_has_evidence_without_echoing_value(monkeypatch, capsys) -> None:
     import sys
 
-    from katago_sanity.cli import main
+    from katago_research.cli import main
 
     monkeypatch.setattr(
         sys,
         "argv",
         [
-            "katago_sanity_check.py",
+            "sanity_check.py",
             "--ws-url",
             "ws://localhost:1242",
             "--db-url",
@@ -1155,11 +1155,11 @@ def test_cli_argument_parse_failure_has_evidence_without_echoing_value(monkeypat
 def test_cli_missing_database_url_has_structured_precondition(monkeypatch, capsys) -> None:
     import sys
 
-    from katago_sanity.cli import main
+    from katago_research.cli import main
 
     monkeypatch.delenv("RESEARCH_DATABASE_URL", raising=False)
     monkeypatch.setattr(
-        sys, "argv", ["katago_sanity_check.py", "--ws-url", "ws://localhost:1242"]
+        sys, "argv", ["sanity_check.py", "--ws-url", "ws://localhost:1242"]
     )
 
     assert main() == 2
@@ -1170,7 +1170,7 @@ def test_cli_missing_database_url_has_structured_precondition(monkeypatch, capsy
 
 
 def test_configuration_rejects_non_finite_timeout_with_evidence() -> None:
-    from katago_sanity import SanityCheckConfig
+    from katago_research import SanityCheckConfig
 
     with pytest.raises(SanityCheckError, match="timeout must be finite") as caught:
         SanityCheckConfig(
@@ -1191,8 +1191,8 @@ def test_configuration_rejects_non_finite_timeout_with_evidence() -> None:
 def test_sampling_and_database_adapter_reject_non_integer_resource_limits() -> None:
     import random
 
-    from katago_sanity.adapters.postgres import PostgresPositionSource
-    from katago_sanity.sampling import sample_analysis_positions
+    from katago_research.adapters.postgres import PostgresPositionSource
+    from katago_research.sampling import sample_analysis_positions
 
     with pytest.raises(SanityCheckError) as sample_error:
         sample_analysis_positions(
@@ -1206,7 +1206,7 @@ def test_sampling_and_database_adapter_reject_non_integer_resource_limits() -> N
 
 
 def test_configuration_handles_huge_timeout_without_masking_evidence() -> None:
-    from katago_sanity import SanityCheckConfig
+    from katago_research import SanityCheckConfig
 
     with pytest.raises(SanityCheckError) as caught:
         SanityCheckConfig(
@@ -1223,12 +1223,12 @@ def test_diagnostics_v1_schema_and_generated_types_match_serializer_shape_fixtur
     from pathlib import Path
 
     from jsonschema import Draft202012Validator
-    from katago_sanity.protocol.analysis_response import _SCHEMA
-    from katago_sanity.protocol.generate_types import render_types
+    from katago_research.protocol.analysis_response import _SCHEMA
+    from katago_research.protocol.generate_types import render_types
 
     response = _response(during=False, visits=1042, triggered=[500, 1000], pending=[], unreached=[])
     Draft202012Validator(_SCHEMA).validate(response)
-    generated = Path(__file__).parents[1] / "katago_sanity" / "protocol_types.py"
+    generated = Path(__file__).parents[1] / "katago_research" / "protocol_types.py"
     assert generated.read_text(encoding="utf-8") == render_types(_SCHEMA)
     assert "model" not in response
     assert "perspective" not in response
@@ -1264,7 +1264,7 @@ def test_no_results_is_metadata_only_and_yields_unevaluable_measurement() -> Non
         },
     }
     from jsonschema import Draft202012Validator
-    from katago_sanity.protocol.analysis_response import _SCHEMA
+    from katago_research.protocol.analysis_response import _SCHEMA
 
     Draft202012Validator(_SCHEMA).validate(no_results)
     with pytest.raises(SanityCheckError) as caught:
@@ -1320,7 +1320,7 @@ def test_websocket_analysis_stream_preserves_warning_before_result() -> None:
     import asyncio
     import json
 
-    from katago_sanity.adapters.websocket import WebSocketAnalysisClient
+    from katago_research.adapters.websocket import WebSocketAnalysisClient
 
     warning = {
         "id": "req",

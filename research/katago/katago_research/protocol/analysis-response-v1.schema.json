@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/KodBena/KataGo/blob/visit-selection-investigation/instr/katago_sanity_check/protocol/analysis-response-v1.schema.json",
+  "$id": "https://github.com/KodBena/KataGo/blob/visit-selection-investigation/research/katago/katago_research/protocol/analysis-response-v1.schema.json",
   "title": "KataGo diagnostics analysis-engine response v1",
   "description": "Executable consumer contract for diagnostics-enabled analysis responses. Producer paths are serialized by cpp/command/analysis.cpp, cpp/command/analysisdiagnostics.h, and cpp/search/searchresults.cpp.",
   "oneOf": [

@@ -17,7 +17,7 @@ class SanityCheckConfig:
     timeout: float = 300.0
     default_rules: str = "tromp-taylor"
     seed: int | None = None
-    output: Path = Path("katago-sanity-check.jsonl")
+    output: Path = Path("cauldron/sanity_check/katago-sanity-check.jsonl")
 
     def __post_init__(self) -> None:
         if not isinstance(self.ws_url, str) or not self.ws_url.strip():

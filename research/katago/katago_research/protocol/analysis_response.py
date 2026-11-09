@@ -14,7 +14,7 @@ from ..models import AnalysisPosition
 from ..protocol_types import NoResults, AnalysisResult
 
 
-_SCHEMA_RESOURCE = files("katago_sanity.protocol").joinpath("analysis-response-v1.schema.json")
+_SCHEMA_RESOURCE = files("katago_research.protocol").joinpath("analysis-response-v1.schema.json")
 _SCHEMA: dict[str, Any] = json.loads(_SCHEMA_RESOURCE.read_text(encoding="utf-8"))
 Draft202012Validator.check_schema(_SCHEMA)
 _VALIDATOR = Draft202012Validator(_SCHEMA)

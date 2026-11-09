@@ -1,10 +1,17 @@
-# KataGo diagnostics sanity check
+# KataGo research workspace
 
 A read-only, first-step integration check for the new analysis-engine diagnostics. It tests both configured models against randomly sampled LengYue SGFs, using ordinary analysis requests through the existing WebSocket shim.
 
+## Workspace layout
+
+- `katago_research/` is the reusable Python package.
+- `sanity_check.py` is the protocol-check command-line entry point.
+- `tests/` contains offline and contract regression tests.
+- `cauldron/` retains raw run evidence and other investigation witnesses.
+
 ## Code layout
 
-The command remains `python katago_sanity_check.py`, while reusable code now lives in the `katago_sanity` package:
+The command is `python sanity_check.py`; reusable code lives in the `katago_research` package:
 
 - `models.py`, `ports.py`, and `config.py` define the data records, injected interfaces, and run configuration.
 - `sgf.py` deterministically decodes SGF main lines. Random turn selection is a separate `select_analysis_position` operation in the sampling workflow.
@@ -13,7 +20,7 @@ The command remains `python katago_sanity_check.py`, while reusable code now liv
 - `adapters/` contains PostgreSQL and WebSocket implementations; `audit.py` contains the append-only JSONL writer.
 - `runner.py` coordinates the use case through ports; `cli.py` is the composition root that supplies concrete adapters.
 
-Import the package APIs for reuse instead of copying the script. `katago_sanity_check.py` remains as a backwards-compatible launcher/import facade.
+Import the package APIs for reuse instead of copying the command. `sanity_check.py` is only the command-line entry point.
 
 ## What it checks
 
@@ -30,25 +37,26 @@ The script does not modify PostgreSQL, clear caches, change model configuration,
 Python 3.11+ is recommended.
 
 ```bash
+cd research/katago
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-python -m katago_sanity.protocol.generate_types
+python -m katago_research.protocol.generate_types
 
 export RESEARCH_DATABASE_URL='postgresql+psycopg://bork@192.168.122.1/omegago'
-python katago_sanity_check.py --ws-url ws://HOST:PORT --samples 1 --max-visits 1200
+python sanity_check.py --ws-url ws://HOST:PORT --samples 1 --max-visits 1200
 ```
 
 Replace `ws://HOST:PORT` with the WebSocket shim URL reachable from the machine running the script. The PostgreSQL URL can instead be passed as `--db-url`.
 
 It samples up to `max(samples * 12, 24)` candidates (hard cap 120) from `normalized_position` in random order, preferring `game_source.raw_content` when an original SGF is available and falling back to `normalized_position.canonical_content`. To bound input size, raw SGFs larger than 1,000,000 characters fall back to the canonical SGF; canonical rows larger than that limit are excluded. It chooses one random main-line turn from each sampled SGF. `game_source.ruleset` takes precedence over the SGF `RU` property; `--default-rules` is used only when neither exists. `KM` and root setup stones are extracted from SGF. SGF variations are ignored, and only the main line is sent, matching LengYue's normalization policy. `sgfmill` 1.1 reports a square board size as one integer; the decoder uses that value for both board dimensions. The JSONL audit record also records whether rules came from `game_source.ruleset`, SGF `RU`, or the explicit fallback.
 
-The default visit targets are 500 and 1000; `--samples` is limited to 1-10 and `--max-visits` to 1,000-100,000. Individual SGFs are limited to 1,000,000 characters, an analysis stream to eight responses, each WebSocket frame to 64 MiB and at most eight JSONL messages per frame. The PostgreSQL random-sampling query has a 30-second server-side statement timeout (the query's `ORDER BY random()` may scan the source table, so the row limit alone is not a compute bound). The append-only audit log has a 512 MiB cumulative cap; rotate it before another run when it reaches that ceiling. On POSIX systems it is created/restricted to mode `0600` because it contains raw analysis-engine request/response data. The default output file is `katago-sanity-check.jsonl` and is append-only. Each response is preserved verbatim in the log until the cumulative size cap is reached; on a cap failure the event is not written and the bounded failure evidence is printed to stderr if the audit sink cannot retain it.
+The default visit targets are 500 and 1000; `--samples` is limited to 1-10 and `--max-visits` to 1,000-100,000. Individual SGFs are limited to 1,000,000 characters, an analysis stream to eight responses, each WebSocket frame to 64 MiB and at most eight JSONL messages per frame. The PostgreSQL random-sampling query has a 30-second server-side statement timeout (the query's `ORDER BY random()` may scan the source table, so the row limit alone is not a compute bound). The append-only audit log has a 512 MiB cumulative cap; rotate it before another run when it reaches that ceiling. On POSIX systems it is created/restricted to mode `0600` because it contains raw analysis-engine request/response data. The default output file is `cauldron/sanity_check/katago-sanity-check.jsonl` and is append-only. Each response is preserved verbatim in the log until the cumulative size cap is reached; on a cap failure the event is not written and the bounded failure evidence is printed to stderr if the audit sink cannot retain it.
 
 Optional reproducibility controls (the seed fixes turn selection and local ordering only; PostgreSQL's `ORDER BY random()` is independent, so a rerun can sample different position IDs):
 
 ```bash
-python katago_sanity_check.py \
+python sanity_check.py \
   --ws-url ws://HOST:PORT \
   --samples 3 \
   --max-visits 1500 \
@@ -62,10 +70,12 @@ python katago_sanity_check.py \
 - The original `game_source` SGF is preferred because LengYue's canonical SGF intentionally strips comments, variations, and non-essential metadata. `ruleset` is retained separately in `game_source`.
 - If a source SGF has neither `game_source.ruleset` nor SGF `RU`, the explicit `--default-rules` fallback is used and is visible in the sampled-position event in the audit log.
 - This is a protocol/serialization sanity check, not a statistical comparison of the two models. It does not try to establish the visit-allocation anomaly.
-- The response boundary validates decoded diagnostics messages against the executable v1 JSON Schema before semantic checks. Model attribution and perspective are read from `diagnostics.model` and `diagnostics.perspective`; `moveDetails` is an array with nested `selection`. Regenerate the TypedDict view with `python -m katago_sanity.protocol.generate_types`.
+- The response boundary validates decoded diagnostics messages against the executable v1 JSON Schema before semantic checks. Model attribution and perspective are read from `diagnostics.model` and `diagnostics.perspective`; `moveDetails` is an array with nested `selection`. Regenerate the TypedDict view with `python -m katago_research.protocol.generate_types`.
 
 
 ## Verification boundary
+
+Run tests and the command from this project directory (for example, `cd research/katago`).
 
 Offline tests cover protocol validators, request construction, coordinate conversion, the `sgfmill` integer board-size API shape, and the ADR-0022 evidence contract with focused test doubles. A live database + WebSocket run is still required to verify the installed dependency versions and the actual KataGo response schema.
 
