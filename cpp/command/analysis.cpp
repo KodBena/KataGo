@@ -36,6 +36,9 @@ struct AnalyzeRequest {
   //A request that named no model carries AnalysisModelHosts::PRIMARY_SEARCHABLE_IDX, which is
   //also what a freshly-built request carries before its "model" field has been read.
   SearchableModelIdx modelIdx = AnalysisModelHosts::PRIMARY_SEARCHABLE_IDX;
+  // Exact internal name of the evaluator selected by modelIdx, captured at request creation so
+  // the shared file-scope renderer can identify the model without resolving it again.
+  std::string modelInternalName;
 
   //Which of the selected model's attached cache contexts this request's new evaluations are
   //earned by, already resolved from the request's optional "cacheContext" field against that
@@ -132,6 +135,12 @@ class BotsByModel {
   ret["turnNumber"] = request->turnNumber;
   ret["isDuringSearch"] = false;
   ret["noResults"] = true;
+  if(request->diagnostics.enabled) {
+    ret["diagnostics"] = makeAnalysisDiagnosticsEnvelope(
+      request->modelInternalName, request->perspective, request->nextPla,
+      request->analysisPVLen, request->params
+    );
+  }
   return ret.dump();
 }
 
@@ -156,6 +165,12 @@ class BotsByModel {
 
   if(!success)
     return std::nullopt;
+  if(request->diagnostics.enabled) {
+    ret["diagnostics"] = makeAnalysisDiagnosticsEnvelope(
+      request->modelInternalName, request->perspective, request->nextPla,
+      request->analysisPVLen, request->params
+    );
+  }
   return ret.dump();
 }
 
@@ -1709,6 +1724,7 @@ int MainCmds::analysis(const vector<string>& args) {
           newRequest->id = rbase.id;
           newRequest->turnNumber = turnNumber;
           newRequest->modelIdx = rbase.modelIdx;
+          newRequest->modelInternalName = requestEval->getInternalModelName();
           newRequest->cacheAttribution = rbase.cacheAttribution;
           newRequest->board = board;
           newRequest->hist = hist;

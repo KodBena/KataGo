@@ -79,6 +79,35 @@ void Tests::runAnalysisDiagnosticsRequestParsingTests() {
   expectError({{"version", 1}, {"level", "root"}, {"includeAllTreeNodes", true}}, "includeDiagnostics.includeAllTreeNodes");
 }
 
+void Tests::runAnalysisDiagnosticsEnvelopeTests() {
+  SearchParams params;
+  params.maxVisits = 777;
+  params.rootPolicyTemperature = 1.25;
+  params.rootPolicyTemperatureEarly = 1.25;
+  params.policyOptimism = 0.2;
+
+  // Side-to-move resolves independently for each analyzeTurns position using its root player.
+  json diagnostics = makeAnalysisDiagnosticsEnvelope(
+    "research-model-17", C_EMPTY, P_BLACK, 9, params
+  );
+  testAssert(diagnostics["schemaVersion"] == 1);
+  testAssert(diagnostics["model"]["internalName"] == "research-model-17");
+  testAssert(diagnostics["perspective"]["requested"] == "sideToMove");
+  testAssert(diagnostics["perspective"]["resolvedPlayer"] == "BLACK");
+  testAssert(diagnostics["analysisPVLen"] == 9);
+  testAssert(diagnostics["searchParams"]["maxVisits"] == 777);
+  testAssert(diagnostics["searchParams"]["rootPolicyTemperature"] == 1.25);
+  testAssert(diagnostics["searchParams"]["policyOptimism"] == 0.2);
+
+  // A fixed perspective does not follow the root player to move.
+  diagnostics = makeAnalysisDiagnosticsEnvelope(
+    "research-model-17", P_WHITE, P_BLACK, 15, params
+  );
+  testAssert(diagnostics["perspective"]["requested"] == "white");
+  testAssert(diagnostics["perspective"]["resolvedPlayer"] == "WHITE");
+  testAssert(diagnostics["analysisPVLen"] == 15);
+}
+
 void Tests::runSearchParamsJsonTests() {
   SearchParams params;
   const json changeable = params.changeableParametersToJson();

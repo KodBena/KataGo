@@ -1,11 +1,11 @@
 # MCTS Research Diagnostics Work Log
 
 ## Current state
-- Latest completed checkpoint: Checkpoint 4 — typed `includeDiagnostics` request parsing and propagation (implementation checkpoint; patch prepared, local Git commit to be created by the user).
+- Latest completed checkpoint: Checkpoint 5 — versioned diagnostics response envelope with resolved model, perspective, PV length, and effective search parameters (patch prepared).
 - Repository provenance: the supplied `KataGo-KodBena.tar.xz` is a source-only archive; its SHA-256 is `6c7f01c5a53be3083d22a5ea1402a6e860cf6311fecc26d09a25ee143338066c`. It contains no `.git` directory or Git objects, so branch, `HEAD`, ancestry, and local working-tree cleanliness cannot be established.
-- Working tree: the user applies patches and creates commits in their actual local Git checkout; local commit identity and exact `HEAD` remain unknown here.
+- Working tree: patch-based delivery. The user confirmed Checkpoint 4 was committed in their local checkout; its commit hash and resulting `HEAD` were not supplied and cannot be independently verified from the source-only archive.
 - Checkpoint delivery: patch-based. Each patch includes the work-log update and has a suggested exact commit message. The user ratified Checkpoint 2 on 2026-11-09.
-- Next task: add the versioned diagnostics response envelope, including resolved model identity, perspective metadata, analysis PV length, and exact per-query effective search parameters. Do not add search-statistics serialization, policy-head storage, child NN values, selection breakdown, or visit-triggered scheduling in that turn.
+- Next task: document the implemented diagnostics response envelope and its model, perspective, PV-length, and effective-parameter semantics in `docs/Analysis_Engine.md`. Keep that documentation-only checkpoint separate from subsequent root/search-facts instrumentation.
 
 ## Checkpoint 0 — initial Git-baseline verification
 - Status: blocked
@@ -115,3 +115,19 @@
 - Commit: no Git commit is created in this environment. Suggested local commit message: `feat(analysis): validate opt-in diagnostics request options`.
 - Open items: the parsed options are carried but not yet consumed by response rendering; that is the next bounded checkpoint. The source archive still does not establish the user's live branch/HEAD.
 - Next task: implement the versioned diagnostics response envelope with resolved model identity, perspective metadata, analysis PV length, and exact per-query effective search parameters only. Stop before adding root statistics, policy heads, child NN values, selection decomposition, or visit-triggered reporting.
+
+
+## Checkpoint 5 — versioned diagnostics response envelope
+- Status: complete
+- Decision/result:
+  - Added the initial `diagnostics` object (schema version 1) to every successful partial and final analysis response when `includeDiagnostics` is enabled. The ordinary response path and all existing fields remain unchanged when diagnostics are omitted or disabled.
+  - Added the same metadata-only envelope to opt-in `noResults` termination responses. Such responses do not claim that a search ran; they still identify the resolved model and settings associated with the request.
+  - The model identity is captured from `requestEval->getInternalModelName()` after `model` has already been resolved to its searchable evaluator. Rendering does not re-resolve the original request string or fall back to another model.
+  - The perspective object reports the effective convention as `sideToMove`, `white`, or `black`. `resolvedPlayer` is the actual root player for `sideToMove`, or the fixed `WHITE`/`BLACK` perspective for a fixed convention. Each `analyzeTurns` position therefore resolves side-to-move perspective against its own root player.
+  - `analysisPVLen` is reported separately from `searchParams`. `searchParams` uses `SearchParams::allParametersToJson()` on the final per-request params after `overrideSettings` and direct query controls have been applied.
+  - Added a pure envelope-construction helper and focused unit coverage for schema version, exact internal model name, side-to-move and fixed perspective resolution, PV length, and per-query setting values. No root search statistics, policy-head arrays, child NN values, selection decomposition, visit scheduling, or protocol documentation were added in this checkpoint.
+- Files: `cpp/command/analysis.cpp`; `cpp/command/analysisdiagnostics.h`; `cpp/command/runtests.cpp`; `cpp/tests/testconfig.cpp`; `cpp/tests/tests.h`; `DIAGNOSTICS_WORKLOG.md`.
+- Checks: `cmake -S cpp -B build-checkpoint5 -DUSE_BACKEND=EIGEN -DEIGEN3_INCLUDE_DIRS=/opt/pyvenv/lib/python3.13/site-packages/casadi/include/eigen3 -DCMAKE_BUILD_TYPE=Release -DNO_GIT_REVISION=1` — PASS; `make -C build-checkpoint5 -f CMakeFiles/katago.dir/build.make -j1 CMakeFiles/katago.dir/command/analysis.cpp.o CMakeFiles/katago.dir/tests/testconfig.cpp.o CMakeFiles/katago.dir/command/runtests.cpp.o` — PASS; `git diff --check` — PASS; complete `cmake --build build-checkpoint5 --target katago -j2` — BLOCKED by the command time limit at 18% while compiling other translation units (no error in changed translation units); integrated runtime unit tests — NOT RUN because the executable was not linked.
+- Commit: no Git commit is created in this environment. Suggested local commit message: `feat(analysis): add versioned diagnostics response envelope`.
+- Open items: documentation of this envelope remains separate. Full executable build and integrated test execution remain to be run in an environment with sufficient build time. The user's local Checkpoint 4 commit hash was not provided.
+- Next task: update `docs/Analysis_Engine.md` with the `includeDiagnostics` response envelope, field meanings, resolved model identity, perspective semantics, and per-query effective parameter semantics only; do not add root/search-facts instrumentation in that documentation turn.

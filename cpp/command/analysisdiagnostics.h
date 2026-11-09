@@ -5,6 +5,7 @@
 #include <string>
 
 #include "../external/nlohmann_json/json.hpp"
+#include "../search/searchparams.h"
 
 // Typed request controls for the opt-in analysis diagnostics payload.
 // This describes only the request contract; response serialization is added separately.
@@ -121,6 +122,31 @@ parseAnalysisDiagnosticsOptions(
 
   options.enabled = true;
   return std::nullopt;
+}
+
+// Build the metadata-only v1 diagnostics envelope. Search facts, policy arrays, and child
+// evaluations are added by later checkpoints; keeping this small helper pure makes the initial
+// response contract directly testable without starting a search.
+[[nodiscard]] inline nlohmann::json makeAnalysisDiagnosticsEnvelope(
+  const std::string& modelInternalName,
+  Player perspective,
+  Player rootPlayer,
+  int analysisPVLen,
+  const SearchParams& params
+) {
+  const char* requestedPerspective = perspective == C_EMPTY ? "sideToMove" :
+    perspective == P_WHITE ? "white" : "black";
+  const Player resolvedPlayer = perspective == C_EMPTY ? rootPlayer : perspective;
+  const char* resolvedPlayerName = resolvedPlayer == P_WHITE ? "WHITE" : "BLACK";
+
+  nlohmann::json diagnostics;
+  diagnostics["schemaVersion"] = 1;
+  diagnostics["model"]["internalName"] = modelInternalName;
+  diagnostics["perspective"]["requested"] = requestedPerspective;
+  diagnostics["perspective"]["resolvedPlayer"] = resolvedPlayerName;
+  diagnostics["analysisPVLen"] = analysisPVLen;
+  diagnostics["searchParams"] = params.allParametersToJson();
+  return diagnostics;
 }
 
 #endif  // ANALYSISDIAGNOSTICS_H_

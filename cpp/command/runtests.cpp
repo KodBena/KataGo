@@ -65,6 +65,7 @@ int MainCmds::runtests(const vector<string>& args) {
 
   Tests::runInlineConfigTests();
   Tests::runAnalysisDiagnosticsRequestParsingTests();
+  Tests::runAnalysisDiagnosticsEnvelopeTests();
   Tests::runSearchParamsJsonTests();
   Tests::runNNCacheConfigTests();
   Tests::runNNCachePolicyTests();
