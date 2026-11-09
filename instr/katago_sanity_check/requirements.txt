@@ -1,0 +1,5 @@
+SQLAlchemy>=2.0,<3
+psycopg[binary]>=3.2,<4
+sgfmill>=1.1,<2
+websockets>=13,<17
+pytest>=8,<10
