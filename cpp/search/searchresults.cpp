@@ -50,7 +50,7 @@ void Search::wakeRootVisitWaiters() const {
   rootVisitNotificationCv.notify_all();
 }
 
-void Search::notifyRootVisitThresholdIfReached(int64_t observedRootVisits) const {
+void Search::notifyRootVisitThresholdIfReached(int64_t observedRootVisits) {
   // Fast path is deliberately lock-free and is taken for every root visit. The caller
   // passes the count returned by the visit-counter fetch_add, avoiding another load on
   // the MCTS hot path. Only after a target is crossed do we take the notification mutex.
@@ -1147,12 +1147,11 @@ void Search::getAnalysisData(
   double parentScoreStdev;
   double parentLead;
   {
-    double weightSum = node.stats.weightSum.load(std::memory_order_acquire);
     double winLossValueAvg = node.stats.winLossValueAvg.load(std::memory_order_acquire);
     double scoreMeanAvg = node.stats.scoreMeanAvg.load(std::memory_order_acquire);
     double scoreMeanSqAvg = node.stats.scoreMeanSqAvg.load(std::memory_order_acquire);
     double leadAvg = node.stats.leadAvg.load(std::memory_order_acquire);
-    assert(weightSum > 0.0);
+    assert(node.stats.weightSum.load(std::memory_order_acquire) > 0.0);
 
     parentWinLossValue = winLossValueAvg;
     parentScoreMean = scoreMeanAvg;

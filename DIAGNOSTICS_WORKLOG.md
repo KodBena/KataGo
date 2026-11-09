@@ -1,14 +1,14 @@
 # MCTS Research Diagnostics Work Log
 
 ## Current state
-- Latest implementation checkpoint: Checkpoint 9 — event-driven `reportAtVisits` implemented and documented; awaiting user-side build/runtime validation.
-- Patch base: reconstructed post-Checkpoint-8 state `bf626a9` in the temporary patch workspace. This synthetic workspace commit is used only to generate and verify the patch; it is not a claim about the user's actual Git HEAD.
-- Delivery patch: `katago-report-at-visits-checkpoint-9.patch`; apply directly on top of the accepted Checkpoint 8 implementation. Do not reapply the Checkpoint 8 patch.
-- Build state: CMake Release configuration with dummy NN backend — PASS. Isolated compilation of `analysis.cpp`, `asyncbot.cpp`, `search.cpp`, `searchresults.cpp`, `searchupdatehelpers.cpp`, `testconfig.cpp`, and `testsearchnonn.cpp` — PASS (analysis.cpp passed in the first isolated compile; a later redundant attempt hit the tool timeout). Full executable build and runtime tests were deliberately left to the user as requested. The user reported that `runtests` otherwise succeeds except for the pre-existing `FancyMath::powConstExponent(x,2.0)` versus `std::pow(x,2.0)` bitwise assertion; that issue is unrelated and untouched. The new AsyncBot integration test is included in the neural-net-less `runoutputtests` suite.
+- Latest implementation checkpoint: Checkpoint 9 — event-driven `reportAtVisits` implemented; Checkpoint 10 supplies a compile-error correction discovered by the user's Release build.
+- Patch base: reconstructed post-Checkpoint-8 state `bf626a9` plus the accepted Checkpoint 9 patch in a temporary patch workspace. The synthetic workspace commit is used only to generate and verify the correction patch; it is not a claim about the user's actual Git HEAD.
+- Delivery patch: `katago-report-at-visits-compile-fix-checkpoint-10.patch`; apply directly on top of the user's merged Checkpoint 9. Do not reapply Checkpoint 9 or earlier patches.
+- Build state: Release CMake configuration with Eigen — PASS. `searchresults.cpp`, `searchupdatehelpers.cpp`, and `asyncbot.cpp` object targets — PASS after the correction. Full executable build and runtime tests remain delegated to the user. The user's reported `runtests` FancyMath bitwise assertion (`FancyMath::powConstExponent(x,2.0)` versus `std::pow(x,2.0)`) is a pre-existing branch issue and is not changed here. The new AsyncBot integration test remains in the neural-net-less `runoutputtests` suite.
 - Reporting behavior: `reportAtVisits` is event-driven from root-visit updates; the reporting worker serializes snapshots. Each response reports the same root count as `rootInfo.visits`, groups all newly reached targets, and records per-target overshoot. The final response accounts for targets reached after the last partial snapshot and lists any unreached targets.
 - Cache scope: preserve resident NNCache and its existing keys. Persistent `.nnevals` format/compatibility is explicitly out of scope; an entry with no head evidence and no known symmetry is treated as a cache miss for that diagnostics evaluation, and the resulting fresh output is the one used by search and stored through the existing cache path.
 - Delivery discipline: patch-based handoff; implementation boundaries follow architectural cohesion rather than file/subfeature fragmentation. Investigation precedes implementation.
-- Next task: user applies Checkpoint 9, runs the relevant full build and tests (including the new NN-less visit-reporting integration test), and reports any failures for the final integration/closeout audit.
+- Next task: user applies Checkpoint 10 on top of merged Checkpoint 9 and confirms the full build plus `runoutputtests`; then perform final acceptance audit and closeout without expanding scope.
 
 ## Checkpoint 0 — initial Git-baseline verification
 - Status: blocked
@@ -206,3 +206,16 @@
 - Commit: not created in this patch workspace. Suggested local commit message: `feat(analysis): add event-driven visit-target snapshots`.
 - Open items: user-side full backend build and runtime test execution. In particular run `katago runoutputtests` to execute the added NN-less AsyncBot visit-reporting integration test, along with the user's relevant backend tests. No persistent cache changes are included.
 - Next task: after the user reports build/test outcomes, perform the final acceptance audit and closeout without expanding scope.
+
+
+## Checkpoint 10 — reportAtVisits compile correction
+- Status: complete (corrective patch ready; user-side full build/runtime validation pending)
+- Decision/result:
+  - Fixed the compile error reported in `Search::notifyRootVisitThresholdIfReached`. The method mutates the one-shot notification atomic and is called only from non-const Search statistics-update methods, so its declaration and definition are now non-const. This is preferable to marking the atomic `mutable`, because the helper genuinely changes Search's notification state.
+  - Removed the Release-only unused-variable warning in `getAnalysisData`. The `weightSum` local existed solely to feed a debug `assert`; the assertion now reads the atomic directly. In Release (`NDEBUG`), the assertion expression is removed and no unused local or unnecessary atomic load remains; debug builds retain the invariant check.
+  - No change to visit notification ordering, condition-variable synchronization, threshold semantics, response behavior, or cache behavior.
+- Files: `cpp/search/search.h`; `cpp/search/searchresults.cpp`; `DIAGNOSTICS_WORKLOG.md`.
+- Checks: `cmake -S cpp -B /tmp/katago-checkpoint9-fix-build -DUSE_BACKEND=EIGEN -DEIGEN3_INCLUDE_DIRS=/opt/pyvenv/lib/python3.13/site-packages/casadi/include/eigen3 -DCMAKE_BUILD_TYPE=Release -DNO_GIT_REVISION=1` — PASS; `cmake --build /tmp/katago-checkpoint9-fix-build --target search/searchresults.o -j1` — PASS; same build for `search/searchupdatehelpers.o` and `search/asyncbot.o` — PASS; `git diff --check` — PASS. Full executable and runtime tests not run here; user will run them.
+- Commit: no user repository commit created. Suggested local commit message: `fix(search): correct visit notification constness`.
+- Open items: user-side complete build and `runoutputtests` validation. The previously reported FancyMath assertion is understood by the user as pre-existing and remains untouched.
+- Next task: after user reports full build and tests, perform final acceptance audit and closeout; no additional feature work is planned.

@@ -521,7 +521,7 @@ struct Search {
   //================================================================================================================
 
 private:
-  void notifyRootVisitThresholdIfReached(int64_t observedRootVisits) const;
+  void notifyRootVisitThresholdIfReached(int64_t observedRootVisits);
 
   static constexpr double POLICY_ILLEGAL_SELECTION_VALUE = -1e50;
   static constexpr double FUTILE_VISITS_PRUNE_VALUE = -1e40;
