@@ -292,8 +292,20 @@ void NNInputs::fillScoring(
 
 
 NNOutput::NNOutput()
-  :whiteOwnerMap(NULL),noisedPolicyProbs(NULL)
+  :whiteOwnerMap(NULL),noisedPolicyProbs(NULL),basePolicyHeadProbs(NULL),optimisticPolicyHeadProbs(NULL),
+   policyHeadEvidenceCaptured(false),hasOptimisticPolicyHead(false),evaluationSymmetry(NNInputs::SYMMETRY_NOTSPECIFIED)
 {}
+
+void NNOutput::allocatePolicyHeadEvidence(bool hasOptimisticHead) {
+  if(basePolicyHeadProbs != NULL)
+    delete[] basePolicyHeadProbs;
+  if(optimisticPolicyHeadProbs != NULL)
+    delete[] optimisticPolicyHeadProbs;
+  basePolicyHeadProbs = new float[NNPos::MAX_NN_POLICY_SIZE];
+  optimisticPolicyHeadProbs = hasOptimisticHead ? new float[NNPos::MAX_NN_POLICY_SIZE] : NULL;
+  policyHeadEvidenceCaptured = true;
+  hasOptimisticPolicyHead = hasOptimisticHead;
+}
 NNOutput::NNOutput(const NNOutput& other) {
   nnHash = other.nnHash;
   whiteWinProb = other.whiteWinProb;
@@ -322,6 +334,22 @@ NNOutput::NNOutput(const NNOutput& other) {
   else
     noisedPolicyProbs = NULL;
 
+  policyHeadEvidenceCaptured = other.policyHeadEvidenceCaptured;
+  hasOptimisticPolicyHead = other.hasOptimisticPolicyHead;
+  evaluationSymmetry = other.evaluationSymmetry;
+  if(other.basePolicyHeadProbs != NULL) {
+    basePolicyHeadProbs = new float[NNPos::MAX_NN_POLICY_SIZE];
+    std::copy(other.basePolicyHeadProbs, other.basePolicyHeadProbs + NNPos::MAX_NN_POLICY_SIZE, basePolicyHeadProbs);
+  }
+  else
+    basePolicyHeadProbs = NULL;
+  if(other.optimisticPolicyHeadProbs != NULL) {
+    optimisticPolicyHeadProbs = new float[NNPos::MAX_NN_POLICY_SIZE];
+    std::copy(other.optimisticPolicyHeadProbs, other.optimisticPolicyHeadProbs + NNPos::MAX_NN_POLICY_SIZE, optimisticPolicyHeadProbs);
+  }
+  else
+    optimisticPolicyHeadProbs = NULL;
+
   std::copy(other.policyProbs, other.policyProbs+NNPos::MAX_NN_POLICY_SIZE, policyProbs);
   policyOptimismUsed = other.policyOptimismUsed;
 }
@@ -335,6 +363,7 @@ NNOutput::NNOutput(const vector<shared_ptr<NNOutput>>& others) {
     testAssert(others[i]->nnHash == others[0]->nnHash);
   }
   nnHash = others[0]->nnHash;
+  evaluationSymmetry = NNInputs::SYMMETRY_ALL;
 
   whiteWinProb = 0.0f;
   whiteLossProb = 0.0f;
@@ -393,6 +422,38 @@ NNOutput::NNOutput(const vector<shared_ptr<NNOutput>>& others) {
   }
 
   noisedPolicyProbs = NULL;
+
+  // All symmetry evaluations must carry the optional evidence for the aggregate to expose it.
+  // This is expected for a diagnostics request (and deliberately false for ordinary searches).
+  policyHeadEvidenceCaptured = true;
+  hasOptimisticPolicyHead = others[0]->hasOptimisticPolicyHead;
+  for(int i = 0; i<len; i++) {
+    const NNOutput& other = *(others[i]);
+    if(!other.policyHeadEvidenceCaptured || other.basePolicyHeadProbs == NULL ||
+       (other.hasOptimisticPolicyHead && other.optimisticPolicyHeadProbs == NULL) ||
+       other.hasOptimisticPolicyHead != hasOptimisticPolicyHead) {
+      policyHeadEvidenceCaptured = false;
+      break;
+    }
+  }
+  basePolicyHeadProbs = NULL;
+  optimisticPolicyHeadProbs = NULL;
+  if(policyHeadEvidenceCaptured) {
+    basePolicyHeadProbs = new float[NNPos::MAX_NN_POLICY_SIZE];
+    std::fill(basePolicyHeadProbs, basePolicyHeadProbs + NNPos::MAX_NN_POLICY_SIZE, 0.0f);
+    if(hasOptimisticPolicyHead) {
+      optimisticPolicyHeadProbs = new float[NNPos::MAX_NN_POLICY_SIZE];
+      std::fill(optimisticPolicyHeadProbs, optimisticPolicyHeadProbs + NNPos::MAX_NN_POLICY_SIZE, 0.0f);
+    }
+    for(int i = 0; i<len; i++) {
+      const NNOutput& other = *(others[i]);
+      for(int pos = 0; pos<NNPos::MAX_NN_POLICY_SIZE; pos++) {
+        basePolicyHeadProbs[pos] += other.basePolicyHeadProbs[pos] / floatLen;
+        if(hasOptimisticPolicyHead)
+          optimisticPolicyHeadProbs[pos] += other.optimisticPolicyHeadProbs[pos] / floatLen;
+      }
+    }
+  }
 
   //For technical correctness in case of impossibly rare hash collisions:
   //Just give up if they don't all match in move legality
@@ -471,6 +532,26 @@ NNOutput& NNOutput::operator=(const NNOutput& other) {
   else
     noisedPolicyProbs = NULL;
 
+  if(basePolicyHeadProbs != NULL)
+    delete[] basePolicyHeadProbs;
+  if(optimisticPolicyHeadProbs != NULL)
+    delete[] optimisticPolicyHeadProbs;
+  policyHeadEvidenceCaptured = other.policyHeadEvidenceCaptured;
+  hasOptimisticPolicyHead = other.hasOptimisticPolicyHead;
+  evaluationSymmetry = other.evaluationSymmetry;
+  if(other.basePolicyHeadProbs != NULL) {
+    basePolicyHeadProbs = new float[NNPos::MAX_NN_POLICY_SIZE];
+    std::copy(other.basePolicyHeadProbs, other.basePolicyHeadProbs + NNPos::MAX_NN_POLICY_SIZE, basePolicyHeadProbs);
+  }
+  else
+    basePolicyHeadProbs = NULL;
+  if(other.optimisticPolicyHeadProbs != NULL) {
+    optimisticPolicyHeadProbs = new float[NNPos::MAX_NN_POLICY_SIZE];
+    std::copy(other.optimisticPolicyHeadProbs, other.optimisticPolicyHeadProbs + NNPos::MAX_NN_POLICY_SIZE, optimisticPolicyHeadProbs);
+  }
+  else
+    optimisticPolicyHeadProbs = NULL;
+
   std::copy(other.policyProbs, other.policyProbs+NNPos::MAX_NN_POLICY_SIZE, policyProbs);
   policyOptimismUsed = other.policyOptimismUsed;
 
@@ -486,6 +567,14 @@ NNOutput::~NNOutput() {
   if(noisedPolicyProbs != NULL) {
     delete[] noisedPolicyProbs;
     noisedPolicyProbs = NULL;
+  }
+  if(basePolicyHeadProbs != NULL) {
+    delete[] basePolicyHeadProbs;
+    basePolicyHeadProbs = NULL;
+  }
+  if(optimisticPolicyHeadProbs != NULL) {
+    delete[] optimisticPolicyHeadProbs;
+    optimisticPolicyHeadProbs = NULL;
   }
 }
 

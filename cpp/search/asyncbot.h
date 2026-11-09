@@ -48,6 +48,7 @@ class AsyncBot {
   void setAvoidMoveUntilByLoc(const std::vector<int>& bVec, const std::vector<int>& wVec);
   void setAvoidMoveUntilRescaleRoot(bool b);
   void setAlwaysIncludeOwnerMap(bool b);
+  void setCaptureRootPolicyHeads(bool enabled);
   void setParams(const SearchParams& params);
   void setParamsNoClearing(const SearchParams& params);
   //Which of this bot's evaluator's attached cache contexts this bot's evaluations are earned by.

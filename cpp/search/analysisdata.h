@@ -10,7 +10,11 @@ struct AnalysisData {
   //Utilities and scores should all be from white's perspective
   Loc move;
   int64_t numVisits;
-  double playSelectionValue; //Similar units to visits, but might have LCB adjustments
+  double playSelectionValue; //Final value used to order moves, including post-LCB selection processing.
+  double playSelectionValuePreLcb; //Value entering the existing LCB adjustment block.
+  double playSelectionValuePostLcb; //Value immediately after LCB, before later selection processing.
+  bool lcbCandidateEligible; //Met the existing minimum-weight condition for LCB comparison.
+  bool lcbAdjustmentApplied; //The existing LCB path increased this move's selection weight.
   double lcb; //In units of utility
   double radius; //In units of utility
   double utility; //From -1 to 1 or -1.25 to -1.25 or other similar bounds, depending on score utility

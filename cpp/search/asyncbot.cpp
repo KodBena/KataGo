@@ -129,6 +129,10 @@ void AsyncBot::setAlwaysIncludeOwnerMap(bool b) {
   stopAndWait();
   search->setAlwaysIncludeOwnerMap(b);
 }
+void AsyncBot::setCaptureRootPolicyHeads(bool enabled) {
+  stopAndWait();
+  search->setCaptureRootPolicyHeads(enabled);
+}
 void AsyncBot::setParams(const SearchParams& params) {
   stopAndWait();
   search->setParams(params);

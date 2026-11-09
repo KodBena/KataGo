@@ -1658,3 +1658,77 @@ ooooox.
     testAssert(scores[0] == scores[1] + 1.0);
   }
 }
+
+void Tests::runNNPolicyHeadEvidenceTests() {
+  cout << "Running NN policy-head evidence ownership tests" << endl;
+
+  auto first = std::make_shared<NNOutput>();
+  first->nnXLen = 5;
+  first->nnYLen = 5;
+  first->whiteWinProb = 0.6f;
+  first->whiteLossProb = 0.3f;
+  first->whiteNoResultProb = 0.1f;
+  first->whiteScoreMean = 2.0f;
+  first->whiteScoreMeanSq = 5.0f;
+  first->whiteLead = 1.5f;
+  first->varTimeLeft = 20.0f;
+  first->shorttermWinlossError = 0.04f;
+  first->shorttermScoreError = 1.2f;
+  first->policyOptimismUsed = 0.25f;
+  first->evaluationSymmetry = 3;
+  std::fill(first->policyProbs, first->policyProbs + NNPos::MAX_NN_POLICY_SIZE, 0.0f);
+  first->allocatePolicyHeadEvidence(true);
+  for(int i = 0; i<NNPos::MAX_NN_POLICY_SIZE; i++) {
+    first->basePolicyHeadProbs[i] = (float)i / 1000.0f;
+    first->optimisticPolicyHeadProbs[i] = (float)(NNPos::MAX_NN_POLICY_SIZE-i) / 1000.0f;
+  }
+
+  NNOutput copied(*first);
+  testAssert(copied.policyHeadEvidenceCaptured);
+  testAssert(copied.hasOptimisticPolicyHead);
+  testAssert(copied.evaluationSymmetry == 3);
+  testAssert(copied.basePolicyHeadProbs != first->basePolicyHeadProbs);
+  testAssert(copied.optimisticPolicyHeadProbs != first->optimisticPolicyHeadProbs);
+  for(int i = 0; i<NNPos::MAX_NN_POLICY_SIZE; i++) {
+    testAssert(copied.basePolicyHeadProbs[i] == first->basePolicyHeadProbs[i]);
+    testAssert(copied.optimisticPolicyHeadProbs[i] == first->optimisticPolicyHeadProbs[i]);
+  }
+
+  NNOutput assigned;
+  assigned = *first;
+  testAssert(assigned.policyHeadEvidenceCaptured);
+  testAssert(assigned.hasOptimisticPolicyHead);
+  testAssert(assigned.evaluationSymmetry == 3);
+  testAssert(assigned.basePolicyHeadProbs != first->basePolicyHeadProbs);
+
+  auto second = std::make_shared<NNOutput>(*first);
+  second->evaluationSymmetry = 5;
+  for(int i = 0; i<NNPos::MAX_NN_POLICY_SIZE; i++) {
+    second->basePolicyHeadProbs[i] = first->basePolicyHeadProbs[i] + 0.2f;
+    second->optimisticPolicyHeadProbs[i] = first->optimisticPolicyHeadProbs[i] - 0.1f;
+  }
+  NNOutput averaged(std::vector<std::shared_ptr<NNOutput>>{first, second});
+  testAssert(averaged.policyHeadEvidenceCaptured);
+  testAssert(averaged.hasOptimisticPolicyHead);
+  testAssert(averaged.evaluationSymmetry == NNInputs::SYMMETRY_ALL);
+  for(int i = 0; i<NNPos::MAX_NN_POLICY_SIZE; i++) {
+    testAssert(std::abs(averaged.basePolicyHeadProbs[i] - (first->basePolicyHeadProbs[i] + 0.1f)) < 1e-6f);
+    testAssert(std::abs(averaged.optimisticPolicyHeadProbs[i] - (first->optimisticPolicyHeadProbs[i] - 0.05f)) < 1e-6f);
+  }
+
+  NNOutput singleHead;
+  singleHead.allocatePolicyHeadEvidence(false);
+  testAssert(singleHead.policyHeadEvidenceCaptured);
+  testAssert(!singleHead.hasOptimisticPolicyHead);
+  testAssert(singleHead.basePolicyHeadProbs != NULL);
+  testAssert(singleHead.optimisticPolicyHeadProbs == NULL);
+
+  Board board(5,5);
+  Rules rules;
+  BoardHistory history(board, P_BLACK, rules, 0, BoardHistoryModes(false,false));
+  MiscNNInputParams inputParams;
+  const Hash128 ordinaryHash = NNInputs::getHash(board, history, P_BLACK, inputParams);
+  inputParams.capturePolicyHeads = true;
+  const Hash128 diagnosticsHash = NNInputs::getHash(board, history, P_BLACK, inputParams);
+  testAssert(ordinaryHash == diagnosticsHash);
+}

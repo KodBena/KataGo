@@ -85,6 +85,7 @@ Search::Search(const SearchParams& params, NNEvaluator* nnEval, NNEvaluator* hum
    mirrorAdvantage(0.0),
    mirrorCenterSymmetryError(1e10),
    alwaysIncludeOwnerMap(false),
+   captureRootPolicyHeads(false),
    cacheAttribution(),
    searchParams(params),numSearchesBegun(0),searchNodeAge(0),
    plaThatSearchIsFor(C_EMPTY),plaThatSearchIsForLastSearch(C_EMPTY),
@@ -294,6 +295,10 @@ void Search::setParamsNoClearing(const SearchParams& params) {
   //Deliberately overrides the "no clearing" if the resolved pass-alive mode actually changes,
   //since in that case no search state is valid to keep.
   applyHistoryModesToRootHistory();
+}
+
+void Search::setCaptureRootPolicyHeads(bool enabled) {
+  captureRootPolicyHeads = enabled;
 }
 
 void Search::setCacheAttribution(const NNCacheAttribution& attribution) {

@@ -27,6 +27,7 @@ NNResultBuf::NNResultBuf()
     // If no symmetry is specified, it will use default or random based on config.
     symmetry(NNInputs::SYMMETRY_NOTSPECIFIED),
     policyOptimism(0.0),
+    capturePolicyHeads(false),
     cacheAttribution(),
     cachePresentationRole(NNCachePresentationRole::ThePresentation)
 {}
@@ -1004,6 +1005,11 @@ void NNEvaluator::serve(
           }
         }
         policyProbs[NNPos::locToPos(Board::PASS_LOC,boardXSize,nnXLen,nnYLen)] = (float)rand.nextGaussian();
+        if(resultBuf->capturePolicyHeads) {
+          resultBuf->result->allocatePolicyHeadEvidence(false);
+          std::copy(policyProbs, policyProbs + NNPos::MAX_NN_POLICY_SIZE,
+                    resultBuf->result->basePolicyHeadProbs);
+        }
 
         resultBuf->result->nnXLen = nnXLen;
         resultBuf->result->nnYLen = nnYLen;
@@ -1086,6 +1092,7 @@ void NNEvaluator::serve(
         unique_lock<std::mutex> resultLock(resultBuf->resultMutex);
         testAssert(resultBuf->hasResult == false);
         resultBuf->result = std::shared_ptr<NNOutput>(outputBuf[row]);
+        resultBuf->result->evaluationSymmetry = resultBuf->symmetry;
         resultBuf->hasResult = true;
         resultBuf->clientWaitingForResult.notify_all();
         resultLock.unlock();
@@ -1266,6 +1273,8 @@ void NNEvaluator::evaluate(
   // something every fan-out caller has to remember to clear on its way out.
   const NNCachePresentationRole presentationRole = buf.cachePresentationRole;
   buf.cachePresentationRole = NNCachePresentationRole::ThePresentation;
+  const bool capturePolicyHeads = nnInputParamsArg.capturePolicyHeads;
+  buf.capturePolicyHeads = capturePolicyHeads;
 
   if(board.x_size > nnXLen || board.y_size > nnYLen)
     throw StringError("NNEvaluator was configured with nnXLen = " + Global::intToString(nnXLen) +
@@ -1339,8 +1348,8 @@ void NNEvaluator::evaluate(
         : nnCacheTable->presentAgainForSameRequest(nnHash);
   }
 
-  bool hadResultWithoutOwnerMap = false;
-  shared_ptr<NNOutput> resultWithoutOwnerMap;
+  bool hadCachedOutputToPreserve = false;
+  shared_ptr<NNOutput> cachedOutputToPreserve;
 #ifdef KATAGO_NNCACHE_VERIFY_HITS
   // VERIFY BUILDS ONLY: the same lookup, saying which level answered, because the hit worth a
   // forward pass is the one whose bytes came off disk. See nncacheverifyhits.h.
@@ -1352,7 +1361,28 @@ void NNEvaluator::evaluate(
     nnCacheTable != nullptr && !skipCache && nnCacheTable->get(*presentation, buf.result);
 #endif
   if(servedFromCache) {
-    if(!(includeOwnerMap && buf.result->whiteOwnerMap == NULL))
+    const bool cacheEntryMissingPolicyHeadEvidence = capturePolicyHeads && !buf.result->policyHeadEvidenceCaptured;
+    if(cacheEntryMissingPolicyHeadEvidence) {
+      // Re-evaluate under the exact symmetry that produced the cached policy/value output
+      // whenever that symmetry is known. This keeps the searched policy/value unchanged while
+      // enriching the resident entry with the separately captured heads.
+      if(buf.result->evaluationSymmetry >= 0) {
+        nnInputParams.symmetry = buf.result->evaluationSymmetry;
+        hadCachedOutputToPreserve = true;
+        cachedOutputToPreserve = std::move(buf.result);
+        buf.result = nullptr;
+      }
+      else {
+        // Some cache sources (notably legacy persistent entries) do not record inference
+        // symmetry. Their head evidence cannot be reconstructed faithfully. Treat this hit as
+        // a miss for this diagnostic evaluation: the fresh forward pass supplies both the
+        // policy/value actually used by this search and matching head evidence. The ordinary
+        // NNCache remains enabled and the fresh result is stored through the existing set path.
+        // No persistent cache format or cache-key change is required.
+        buf.result = nullptr;
+      }
+    }
+    else if(!(includeOwnerMap && buf.result->whiteOwnerMap == NULL))
     {
       m_numCacheHits.fetch_add(1, std::memory_order_relaxed);
 #ifdef KATAGO_NNCACHE_VERIFY_HITS
@@ -1368,8 +1398,8 @@ void NNEvaluator::evaluate(
       return;
     }
     else {
-      hadResultWithoutOwnerMap = true;
-      resultWithoutOwnerMap = std::move(buf.result);
+      hadCachedOutputToPreserve = true;
+      cachedOutputToPreserve = std::move(buf.result);
       buf.result = nullptr;
 #ifdef KATAGO_NNCACHE_VERIFY_HITS
       // THE SECOND ARM THAT SERVES DESERIALIZED BYTES, AND IT IS VERIFIED TOO. This entry does
@@ -1382,7 +1412,7 @@ void NNEvaluator::evaluate(
       // copy below), so it is raw logits and comparing it to a postprocessed cached entry would
       // measure the postprocessing, not the deserialization.
       verifyCacheHitAgainstForwardPass(
-        board, history, nextPlayer, sgfMeta, nnInputParams, hitOrigin, resultWithoutOwnerMap,
+        board, history, nextPlayer, sgfMeta, nnInputParams, hitOrigin, cachedOutputToPreserve,
         /*viaOwnerMapFallThrough*/ true
       );
 #endif
@@ -1399,6 +1429,7 @@ void NNEvaluator::evaluate(
 
   buf.symmetry = nnInputParams.symmetry;
   buf.policyOptimism = nnInputParams.policyOptimism;
+  buf.capturePolicyHeads = capturePolicyHeads;
 
   unique_lock<std::mutex> lock(bufferMutex);
   numOngoingEvals += 1;
@@ -1417,21 +1448,42 @@ void NNEvaluator::evaluate(
   // and use those. This avoids recomputing in a randomly different orientation when we just need the ownermap
   // and causing policy weights to be different, which would reduce performance of successive searches in a game
   // by making the successive searches distribute their playouts less coherently and using the cache more poorly.
-  if(hadResultWithoutOwnerMap) {
-    buf.result->whiteWinProb = resultWithoutOwnerMap->whiteWinProb;
-    buf.result->whiteLossProb = resultWithoutOwnerMap->whiteLossProb;
-    buf.result->whiteNoResultProb = resultWithoutOwnerMap->whiteNoResultProb;
-    buf.result->whiteScoreMean = resultWithoutOwnerMap->whiteScoreMean;
-    buf.result->whiteScoreMeanSq = resultWithoutOwnerMap->whiteScoreMeanSq;
-    buf.result->whiteLead = resultWithoutOwnerMap->whiteLead;
-    buf.result->varTimeLeft = resultWithoutOwnerMap->varTimeLeft;
-    buf.result->shorttermWinlossError = resultWithoutOwnerMap->shorttermWinlossError;
-    buf.result->shorttermScoreError = resultWithoutOwnerMap->shorttermScoreError;
-    std::copy(resultWithoutOwnerMap->policyProbs, resultWithoutOwnerMap->policyProbs + NNPos::MAX_NN_POLICY_SIZE, buf.result->policyProbs);
-    buf.result->policyOptimismUsed = (float)resultWithoutOwnerMap->policyOptimismUsed;
-    buf.result->nnXLen = resultWithoutOwnerMap->nnXLen;
-    buf.result->nnYLen = resultWithoutOwnerMap->nnYLen;
-    testAssert(buf.result->whiteOwnerMap != NULL);
+  if(hadCachedOutputToPreserve) {
+    // Keep the cached evaluation's searched values and policy exactly. The fresh pass exists
+    // only to provide a missing ownership map and/or diagnostic policy-head evidence. It uses
+    // the cached evaluation's recorded symmetry, so the separately captured heads describe the
+    // same model orientation without replacing the policy that the search already would have used.
+    buf.result->whiteWinProb = cachedOutputToPreserve->whiteWinProb;
+    buf.result->whiteLossProb = cachedOutputToPreserve->whiteLossProb;
+    buf.result->whiteNoResultProb = cachedOutputToPreserve->whiteNoResultProb;
+    buf.result->whiteScoreMean = cachedOutputToPreserve->whiteScoreMean;
+    buf.result->whiteScoreMeanSq = cachedOutputToPreserve->whiteScoreMeanSq;
+    buf.result->whiteLead = cachedOutputToPreserve->whiteLead;
+    buf.result->varTimeLeft = cachedOutputToPreserve->varTimeLeft;
+    buf.result->shorttermWinlossError = cachedOutputToPreserve->shorttermWinlossError;
+    buf.result->shorttermScoreError = cachedOutputToPreserve->shorttermScoreError;
+    std::copy(cachedOutputToPreserve->policyProbs,
+              cachedOutputToPreserve->policyProbs + NNPos::MAX_NN_POLICY_SIZE,
+              buf.result->policyProbs);
+    buf.result->policyOptimismUsed = cachedOutputToPreserve->policyOptimismUsed;
+    buf.result->evaluationSymmetry = cachedOutputToPreserve->evaluationSymmetry;
+    if(cachedOutputToPreserve->policyHeadEvidenceCaptured) {
+      buf.result->allocatePolicyHeadEvidence(cachedOutputToPreserve->hasOptimisticPolicyHead);
+      testAssert(cachedOutputToPreserve->basePolicyHeadProbs != NULL);
+      std::copy(cachedOutputToPreserve->basePolicyHeadProbs,
+                cachedOutputToPreserve->basePolicyHeadProbs + NNPos::MAX_NN_POLICY_SIZE,
+                buf.result->basePolicyHeadProbs);
+      if(cachedOutputToPreserve->hasOptimisticPolicyHead) {
+        testAssert(cachedOutputToPreserve->optimisticPolicyHeadProbs != NULL);
+        std::copy(cachedOutputToPreserve->optimisticPolicyHeadProbs,
+                  cachedOutputToPreserve->optimisticPolicyHeadProbs + NNPos::MAX_NN_POLICY_SIZE,
+                  buf.result->optimisticPolicyHeadProbs);
+      }
+    }
+    buf.result->nnXLen = cachedOutputToPreserve->nnXLen;
+    buf.result->nnYLen = cachedOutputToPreserve->nnYLen;
+    if(includeOwnerMap)
+      testAssert(buf.result->whiteOwnerMap != NULL);
   }
   else {
     float* policy = buf.result->policyProbs;
@@ -1441,6 +1493,7 @@ void NNEvaluator::evaluate(
     int xSize = board.x_size;
     int ySize = board.y_size;
 
+    const float maxPassPolicySumFactor = 19.0f;
     float maxPolicy = -1e25f;
     bool isLegal[NNPos::MAX_NN_POLICY_SIZE];
     int legalCount = 0;
@@ -1481,8 +1534,6 @@ void NNEvaluator::evaluate(
 
     if(nnInputParams.enablePassingHacks) {
       //Cap passing prior policy at 95% (19x other moves)
-      float maxPassPolicySumFactor = 19.0f;
-
       for(int i = 0; i<policySize-1; i++) {
         policy[i] = exp(policy[i] - maxPolicy);
         policySum += policy[i];
@@ -1526,6 +1577,51 @@ void NNEvaluator::evaluate(
     // Fill everything out-of-bounds too, for robustness.
     for(int i = policySize; i<NNPos::MAX_NN_POLICY_SIZE; i++)
       policy[i] = -1.0f;
+
+    // The backend retained each head's original logits before optimism blending. Normalize
+    // those logits independently with the same legal mask, temperature, and passing rule as
+    // the actual blended policy, without changing the latter's calculation.
+    if(buf.result->basePolicyHeadProbs != NULL) {
+      auto postProcessSeparateHead = [&](float* head) {
+        float headMax = -1e25f;
+        for(int i = 0; i<policySize; i++) {
+          const float v = isLegal[i] ? head[i] * policyOutputScaling : -1e30f;
+          head[i] = v;
+          if(v > headMax)
+            headMax = v;
+        }
+        float headSum = 0.0f;
+        if(nnInputParams.enablePassingHacks) {
+          for(int i = 0; i<policySize-1; i++) {
+            head[i] = exp(head[i] - headMax);
+            headSum += head[i];
+          }
+          const int passPos = policySize-1;
+          head[passPos] = std::max(1e-20f, std::min(exp(head[passPos] - headMax), headSum * maxPassPolicySumFactor));
+          headSum += head[passPos];
+        }
+        else {
+          for(int i = 0; i<policySize; i++) {
+            head[i] = exp(head[i] - headMax);
+            headSum += head[i];
+          }
+        }
+        if(!isfinite(headSum) || headSum <= 0.0f) {
+          const float uniform = 1.0f / legalCount;
+          for(int i = 0; i<policySize; i++)
+            head[i] = isLegal[i] ? uniform : -1.0f;
+        }
+        else {
+          for(int i = 0; i<policySize; i++)
+            head[i] = isLegal[i] ? head[i] / headSum : -1.0f;
+        }
+        for(int i = policySize; i<NNPos::MAX_NN_POLICY_SIZE; i++)
+          head[i] = -1.0f;
+      };
+      postProcessSeparateHead(buf.result->basePolicyHeadProbs);
+      if(buf.result->hasOptimisticPolicyHead)
+        postProcessSeparateHead(buf.result->optimisticPolicyHeadProbs);
+    }
 
     buf.result->policyOptimismUsed = (float)nnInputParams.policyOptimism;
 

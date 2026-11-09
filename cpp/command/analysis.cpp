@@ -153,6 +153,13 @@ class BotsByModel {
   ret["turnNumber"] = request->turnNumber;
   ret["isDuringSearch"] = isDuringSearch;
 
+  if(request->diagnostics.enabled) {
+    ret["diagnostics"] = makeAnalysisDiagnosticsEnvelope(
+      request->modelInternalName, request->perspective, request->nextPla,
+      request->analysisPVLen, request->params
+    );
+  }
+
   bool success = search->getAnalysisJson(
     request->perspective,
     request->analysisPVLen, preventEncore, request->includePolicy,
@@ -160,17 +167,12 @@ class BotsByModel {
     request->includeMovesOwnership,request->includeMovesOwnershipStdev,
     request->includePVVisits,
     request->includeNoResultValue,
-    ret
+    ret,
+    request->diagnostics.enabled ? &request->diagnostics : NULL
   );
 
   if(!success)
     return std::nullopt;
-  if(request->diagnostics.enabled) {
-    ret["diagnostics"] = makeAnalysisDiagnosticsEnvelope(
-      request->modelInternalName, request->perspective, request->nextPla,
-      request->analysisPVLen, request->params
-    );
-  }
   return ret.dump();
 }
 
@@ -662,6 +664,9 @@ int MainCmds::analysis(const vector<string>& args) {
         bot->setPosition(request->nextPla,request->board,request->hist);
         bot->setAlwaysIncludeOwnerMap(request->includeOwnership || request->includeOwnershipStdev || request->includeMovesOwnership || request->includeMovesOwnershipStdev);
         bot->setParams(request->params);
+        bot->setCaptureRootPolicyHeads(
+          request->diagnostics.enabled && request->diagnostics.includePolicyHeads
+        );
         //The cache context was resolved when the request was parsed, against this very model; this
         //is where that resolution is spent.
         bot->setCacheAttribution(request->cacheAttribution);

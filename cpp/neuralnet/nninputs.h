@@ -58,6 +58,8 @@ struct MiscNNInputParams {
   int symmetry = NNInputs::SYMMETRY_NOTSPECIFIED;
   double policyOptimism = 0.0;
   int maxHistory = 1000;
+  // Capture the distinct policy heads for root diagnostics. Deliberately excluded from the NN cache hash.
+  bool capturePolicyHeads = false;
   // -1 = no override: pass-alive featurization follows hist.modes.alwaysComputePassAliveUnderSuicideRules.
   // 0/1 = override that flag for featurization (and its contribution to the nn cache hash). Used when
   // evaluating with a secondary net (e.g. a human SL profile net) whose declared featurization mode
@@ -176,6 +178,18 @@ struct NNOutput {
   //If not NULL, then contains policy with dirichlet noise or any other noise adjustments for this node
   float* noisedPolicyProbs;
 
+  // Optional independently post-processed policy-head distributions. These are populated only
+  // for an explicitly requested root diagnostic evaluation. A captured single-head model has
+  // policyHeadEvidenceCaptured=true and hasOptimisticPolicyHead=false; this is distinct from
+  // an old/cached result for which the evidence was never captured.
+  float* basePolicyHeadProbs;
+  float* optimisticPolicyHeadProbs;
+  bool policyHeadEvidenceCaptured;
+  bool hasOptimisticPolicyHead;
+  // Exact inference symmetry when known. Persistent .nnevals v1 entries do not carry this.
+  int evaluationSymmetry;
+
+  void allocatePolicyHeadEvidence(bool hasOptimisticHead);
   NNOutput(); //Does NOT initialize values
   NNOutput(const NNOutput& other);
   ~NNOutput();

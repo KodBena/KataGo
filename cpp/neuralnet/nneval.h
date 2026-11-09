@@ -35,6 +35,7 @@ struct NNResultBuf {
   bool errorLogLockout; // error flag to restrict log to 1 error to prevent spam
   int symmetry; // The symmetry to use for this eval
   double policyOptimism; // The policy optimism to use for this eval
+  bool capturePolicyHeads; // Opt-in root-only diagnostics evidence; consumed per evaluation, not part of NN cache identity.
 
   // Which attached cache context this evaluation is earned by, if this evaluator's cache has
   // any attached. The last leg of the plumb an analysis request starts: the request names a

@@ -18,7 +18,7 @@ using json = nlohmann::json;
 void Tests::runAnalysisDiagnosticsRequestParsingTests() {
   AnalysisDiagnosticsOptions options;
 
-  // The enabled form requires an explicit schema version and level. Detail switches default on.
+  // The enabled form requires an explicit schema version and level. Root-move switches default on only at rootMoves.
   json valid = {
     {"version", 1},
     {"level", "rootMoves"}
@@ -32,17 +32,24 @@ void Tests::runAnalysisDiagnosticsRequestParsingTests() {
   testAssert(options.includeChildNNValues);
   testAssert(options.includeSelectionBreakdown);
 
-  // Each detail switch is independently configurable.
-  valid["level"] = "root";
-  valid["includePolicyHeads"] = false;
-  valid["includeChildNNValues"] = true;
-  valid["includeSelectionBreakdown"] = false;
+  // At root level, move-specific details default off and are rejected when explicitly enabled.
+  valid = {{"version", 1}, {"level", "root"}};
   error = parseAnalysisDiagnosticsOptions(valid, options);
   testAssert(!error.has_value());
   testAssert(options.enabled);
   testAssert(options.level == AnalysisDiagnosticsOptions::Level::ROOT);
+  testAssert(options.includePolicyHeads);
+  testAssert(!options.includeChildNNValues);
+  testAssert(!options.includeSelectionBreakdown);
+
+  // Every detail switch can be disabled independently at rootMoves level.
+  valid = {{"version", 1}, {"level", "rootMoves"},
+           {"includePolicyHeads", false}, {"includeChildNNValues", false},
+           {"includeSelectionBreakdown", false}};
+  error = parseAnalysisDiagnosticsOptions(valid, options);
+  testAssert(!error.has_value());
   testAssert(!options.includePolicyHeads);
-  testAssert(options.includeChildNNValues);
+  testAssert(!options.includeChildNNValues);
   testAssert(!options.includeSelectionBreakdown);
 
   // Explicit false disables diagnostics and resets every previous option value.
@@ -51,8 +58,8 @@ void Tests::runAnalysisDiagnosticsRequestParsingTests() {
   testAssert(!options.enabled);
   testAssert(options.level == AnalysisDiagnosticsOptions::Level::ROOT_MOVES);
   testAssert(options.includePolicyHeads);
-  testAssert(options.includeChildNNValues);
-  testAssert(options.includeSelectionBreakdown);
+  testAssert(!options.includeChildNNValues);
+  testAssert(!options.includeSelectionBreakdown);
 
   auto expectError = [](const json& value, const string& expectedField) {
     AnalysisDiagnosticsOptions parsed;
@@ -75,7 +82,9 @@ void Tests::runAnalysisDiagnosticsRequestParsingTests() {
   expectError({{"version", 1}, {"level", "tree"}}, "includeDiagnostics.level");
   expectError({{"version", 1}, {"level", "root"}, {"includePolicyHeads", 1}}, "includeDiagnostics.includePolicyHeads");
   expectError({{"version", 1}, {"level", "root"}, {"includeChildNNValues", nullptr}}, "includeDiagnostics.includeChildNNValues");
+  expectError({{"version", 1}, {"level", "root"}, {"includeChildNNValues", true}}, "includeDiagnostics.includeChildNNValues");
   expectError({{"version", 1}, {"level", "root"}, {"includeSelectionBreakdown", "yes"}}, "includeDiagnostics.includeSelectionBreakdown");
+  expectError({{"version", 1}, {"level", "root"}, {"includeSelectionBreakdown", true}}, "includeDiagnostics.includeSelectionBreakdown");
   expectError({{"version", 1}, {"level", "root"}, {"includeAllTreeNodes", true}}, "includeDiagnostics.includeAllTreeNodes");
 }
 

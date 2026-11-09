@@ -6,21 +6,7 @@
 
 #include "../external/nlohmann_json/json.hpp"
 #include "../search/searchparams.h"
-
-// Typed request controls for the opt-in analysis diagnostics payload.
-// This describes only the request contract; response serialization is added separately.
-struct AnalysisDiagnosticsOptions {
-  enum class Level {
-    ROOT,
-    ROOT_MOVES,
-  };
-
-  bool enabled = false;
-  Level level = Level::ROOT_MOVES;
-  bool includePolicyHeads = true;
-  bool includeChildNNValues = true;
-  bool includeSelectionBreakdown = true;
-};
+#include "../search/searchdiagnostics.h"
 
 struct AnalysisDiagnosticsOptionsError {
   std::string field;
@@ -86,6 +72,12 @@ parseAnalysisDiagnosticsOptions(
       "Unknown level; must be \"root\" or \"rootMoves\""
     };
 
+  // Level defaults are part of the request contract: "root" requests only root policy
+  // heads by default, while "rootMoves" also requests the immediate-child details.
+  options.includePolicyHeads = true;
+  options.includeChildNNValues = options.level == AnalysisDiagnosticsOptions::Level::ROOT_MOVES;
+  options.includeSelectionBreakdown = options.level == AnalysisDiagnosticsOptions::Level::ROOT_MOVES;
+
   for(auto it = value.begin(); it != value.end(); ++it) {
     if(it.key() != "version" && it.key() != "level" &&
        it.key() != "includePolicyHeads" && it.key() != "includeChildNNValues" &&
@@ -119,6 +111,17 @@ parseAnalysisDiagnosticsOptions(
     return error;
   if(auto error = parseDetailSwitch("includeSelectionBreakdown", options.includeSelectionBreakdown))
     return error;
+
+  if(options.level == AnalysisDiagnosticsOptions::Level::ROOT && options.includeChildNNValues)
+    return AnalysisDiagnosticsOptionsError{
+      "includeDiagnostics.includeChildNNValues",
+      "Not available at level \"root\"; use level \"rootMoves\""
+    };
+  if(options.level == AnalysisDiagnosticsOptions::Level::ROOT && options.includeSelectionBreakdown)
+    return AnalysisDiagnosticsOptionsError{
+      "includeDiagnostics.includeSelectionBreakdown",
+      "Not available at level \"root\"; use level \"rootMoves\""
+    };
 
   options.enabled = true;
   return std::nullopt;

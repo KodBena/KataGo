@@ -66,12 +66,22 @@ bool Search::getPlaySelectionValues(
   vector<Loc>& locs, vector<double>& playSelectionValues, vector<double>* retVisitCounts, double scaleMaxToAtLeast,
   bool allowDirectPolicyMoves, bool alwaysComputeLcb, bool neverUseLcb,
   //Note: lcbBuf is signed from the player to move's perspective
-  double lcbBuf[NNPos::MAX_NN_POLICY_SIZE], double radiusBuf[NNPos::MAX_NN_POLICY_SIZE]
+  double lcbBuf[NNPos::MAX_NN_POLICY_SIZE], double radiusBuf[NNPos::MAX_NN_POLICY_SIZE],
+  vector<double>* preLcbValues, vector<double>* postLcbValues,
+  vector<bool>* lcbEligible, vector<bool>* lcbAdjustmentApplied
 ) const {
   locs.clear();
   playSelectionValues.clear();
   if(retVisitCounts != NULL)
     retVisitCounts->clear();
+  if(preLcbValues != NULL)
+    preLcbValues->clear();
+  if(postLcbValues != NULL)
+    postLcbValues->clear();
+  if(lcbEligible != NULL)
+    lcbEligible->clear();
+  if(lcbAdjustmentApplied != NULL)
+    lcbAdjustmentApplied->clear();
 
   const NNOutput* nnOutput = node.getNNOutput();
   const float* policyProbs = nnOutput != NULL ? nnOutput->getPolicyProbsMaybeNoised() : NULL;
@@ -194,6 +204,14 @@ bool Search::getPlaySelectionValues(
     }
   }
 
+  // Capture the value that actually enters LCB after existing root exploration-weight reduction.
+  if(preLcbValues != NULL)
+    *preLcbValues = playSelectionValues;
+  if(lcbEligible != NULL)
+    lcbEligible->assign(numChildren, false);
+  if(lcbAdjustmentApplied != NULL)
+    lcbAdjustmentApplied->assign(numChildren, false);
+
   //Now compute play selection values taking into account LCB
   if(!neverUseLcb && (alwaysComputeLcb || (searchParams.useLcbForSelection && numChildren > 0))) {
     double bestLcb = -1e10;
@@ -207,6 +225,8 @@ bool Search::getPlaySelectionValues(
       //Check if this node is eligible to be considered for best LCB
       double weight = playSelectionValues[i];
       if(weight > 0 && weight >= searchParams.minVisitPropForLCB * nonLCBBestChildWeight) {
+        if(lcbEligible != NULL)
+          (*lcbEligible)[i] = true;
         if(lcbBuf[i] > bestLcb) {
           bestLcb = lcbBuf[i];
           bestLcbIndex = i;
@@ -238,9 +258,13 @@ bool Search::getPlaySelectionValues(
             adjustedWeight = lbound;
         }
       }
+      if(lcbAdjustmentApplied != NULL && adjustedWeight > playSelectionValues[bestLcbIndex])
+        (*lcbAdjustmentApplied)[bestLcbIndex] = true;
       playSelectionValues[bestLcbIndex] = adjustedWeight;
     }
   }
+  if(postLcbValues != NULL)
+    *postLcbValues = playSelectionValues;
 
   auto isOkayRawPolicyMoveAtRoot = [&](Loc moveLoc, double policyProb, bool obeyAllowedRootMove) {
     if(!rootHistory.isLegal(rootBoard,moveLoc,rootPla) || policyProb < 0 || (obeyAllowedRootMove && !isAllowedRootMove(moveLoc)))
@@ -972,16 +996,18 @@ AnalysisData Search::getAnalysisDataOfSingleChild(
 }
 
 void Search::getAnalysisData(
-  vector<AnalysisData>& buf,int minMovesToTryToGet, bool includeWeightFactors, int maxPVDepth, bool duplicateForSymmetries
+  vector<AnalysisData>& buf,int minMovesToTryToGet, bool includeWeightFactors, int maxPVDepth,
+  bool duplicateForSymmetries, bool includeSelectionBreakdown
 ) const {
   buf.clear();
   if(rootNode == NULL)
     return;
-  getAnalysisData(*rootNode, buf, minMovesToTryToGet, includeWeightFactors, maxPVDepth, duplicateForSymmetries);
+  getAnalysisData(*rootNode, buf, minMovesToTryToGet, includeWeightFactors, maxPVDepth, duplicateForSymmetries, includeSelectionBreakdown);
 }
 
 void Search::getAnalysisData(
-  const SearchNode& node, vector<AnalysisData>& buf, int minMovesToTryToGet, bool includeWeightFactors, int maxPVDepth, bool duplicateForSymmetries
+  const SearchNode& node, vector<AnalysisData>& buf, int minMovesToTryToGet, bool includeWeightFactors,
+  int maxPVDepth, bool duplicateForSymmetries, bool includeSelectionBreakdown
 ) const {
   buf.clear();
   vector<const SearchNode*> children;
@@ -994,6 +1020,10 @@ void Search::getAnalysisData(
   int numChildren;
   vector<Loc> scratchLocs;
   vector<double> scratchValues;
+  vector<double> preLcbValues;
+  vector<double> postLcbValues;
+  vector<bool> lcbEligible;
+  vector<bool> lcbAdjustmentApplied;
   double lcbBuf[NNPos::MAX_NN_POLICY_SIZE];
   double radiusBuf[NNPos::MAX_NN_POLICY_SIZE];
   float policyProbs[NNPos::MAX_NN_POLICY_SIZE];
@@ -1016,7 +1046,13 @@ void Search::getAnalysisData(
     assert(numChildren <= NNPos::MAX_NN_POLICY_SIZE);
 
     const bool alwaysComputeLcb = true;
-    bool gotPlaySelectionValues = getPlaySelectionValues(node, scratchLocs, scratchValues, NULL, 1.0, false, alwaysComputeLcb, false, lcbBuf, radiusBuf);
+    bool gotPlaySelectionValues = getPlaySelectionValues(
+      node, scratchLocs, scratchValues, NULL, 1.0, false, alwaysComputeLcb, false, lcbBuf, radiusBuf,
+      includeSelectionBreakdown ? &preLcbValues : NULL,
+      includeSelectionBreakdown ? &postLcbValues : NULL,
+      includeSelectionBreakdown ? &lcbEligible : NULL,
+      includeSelectionBreakdown ? &lcbAdjustmentApplied : NULL
+    );
 
     // No play selection values - then fill with values consistent with all 0 visits.
     // We want it to be possible to get analysis data even when all visits are weightless.
@@ -1030,6 +1066,12 @@ void Search::getAnalysisData(
       getSelfUtilityLCBAndRadiusZeroVisits(lcbBufValue,radiusBufValue);
       std::fill(lcbBuf,lcbBuf+numChildren,lcbBufValue);
       std::fill(radiusBuf,radiusBuf+numChildren,radiusBufValue);
+      if(includeSelectionBreakdown) {
+        preLcbValues.assign(numChildren, 0.0);
+        postLcbValues.assign(numChildren, 0.0);
+        lcbEligible.assign(numChildren, false);
+        lcbAdjustmentApplied.assign(numChildren, false);
+      }
     }
 
     const NNOutput* nnOutput = node.getNNOutput();
@@ -1088,6 +1130,12 @@ void Search::getAnalysisData(
       parentScoreMean, parentScoreStdev, parentLead, maxPVDepth
     );
     data.playSelectionValue = playSelectionValues[i];
+    if(includeSelectionBreakdown) {
+      data.playSelectionValuePreLcb = preLcbValues[i];
+      data.playSelectionValuePostLcb = postLcbValues[i];
+      data.lcbCandidateEligible = lcbEligible[i];
+      data.lcbAdjustmentApplied = lcbAdjustmentApplied[i];
+    }
     //Make sure data.lcb is from white's perspective, for consistency with everything else
     //In lcbBuf, it's from self perspective, unlike values at nodes.
     data.lcb = node.nextPla == P_BLACK ? -lcbBuf[i] : lcbBuf[i];
@@ -2004,7 +2052,8 @@ bool Search::getAnalysisJson(
   bool includeMovesOwnershipStdev,
   bool includePVVisits,
   bool includeNoResultValue,
-  json& ret
+  json& ret,
+  const AnalysisDiagnosticsOptions* diagnosticsOptions
 ) const {
   vector<AnalysisData> buf;
   static constexpr int minMoves = 0;
@@ -2013,7 +2062,8 @@ bool Search::getAnalysisJson(
   const Board& board = rootBoard;
   const BoardHistory& hist = rootHistory;
   bool duplicateForSymmetries = true;
-  getAnalysisData(buf, minMoves, false, analysisPVLen, duplicateForSymmetries);
+  getAnalysisData(buf, minMoves, false, analysisPVLen, duplicateForSymmetries,
+                  diagnosticsOptions != NULL && diagnosticsOptions->enabled && diagnosticsOptions->includeSelectionBreakdown);
 
   const NNOutput* nnOutput = NULL;
   const NNOutput* humanOutput = NULL;
@@ -2166,6 +2216,175 @@ bool Search::getAnalysisJson(
     rootInfo["currentPlayer"] = PlayerIO::playerToStringShort(rootPla);
 
     ret["rootInfo"] = rootInfo;
+  }
+
+  if(diagnosticsOptions != NULL && diagnosticsOptions->enabled) {
+    json& diagnostics = ret["diagnostics"];
+    const bool flipPerspective = perspective == P_BLACK ||
+      (perspective != P_BLACK && perspective != P_WHITE && rootPla == P_BLACK);
+    const double flipFactor = flipPerspective ? -1.0 : 1.0;
+
+    if(diagnosticsOptions->includePolicyHeads) {
+      json policyDiagnostics;
+      policyDiagnostics["arrayOrder"] = "rowMajorBoardPointsThenPass";
+      policyDiagnostics["boardWidth"] = board.x_size;
+      policyDiagnostics["boardHeight"] = board.y_size;
+      policyDiagnostics["passIndex"] = board.x_size * board.y_size;
+      policyDiagnostics["illegalOrOutOfBoard"] = "null";
+
+      auto policyArray = [&](const float* probs) {
+        json values = json::array();
+        for(int y = 0; y < board.y_size; y++) {
+          for(int x = 0; x < board.x_size; x++) {
+            const int pos = NNPos::xyToPos(x, y, getNNXLen());
+            if(probs == NULL || probs[pos] < 0.0f)
+              values.push_back(nullptr);
+            else
+              values.push_back(Global::roundDynamic(probs[pos],OUTPUT_PRECISION));
+          }
+        }
+        const int passPos = nnPosGeometry.getPassPos();
+        if(probs == NULL || probs[passPos] < 0.0f)
+          values.push_back(nullptr);
+        else
+          values.push_back(Global::roundDynamic(probs[passPos],OUTPUT_PRECISION));
+        return values;
+      };
+
+      if(nnOutput == NULL) {
+        policyDiagnostics["status"] = "unavailable";
+        policyDiagnostics["reason"] = "rootNNOutputUnavailable";
+      }
+      else {
+        policyDiagnostics["status"] = "available";
+        if(nnOutput->policyHeadEvidenceCaptured && nnOutput->basePolicyHeadProbs != NULL)
+          policyDiagnostics["ordinaryHead"] = policyArray(nnOutput->basePolicyHeadProbs);
+        else
+          policyDiagnostics["ordinaryHead"] = nullptr;
+
+        json optimisticHead;
+        if(!nnOutput->policyHeadEvidenceCaptured) {
+          optimisticHead["status"] = "unavailable";
+          optimisticHead["reason"] = "policyHeadEvidenceNotCaptured";
+          optimisticHead["distribution"] = nullptr;
+        }
+        else if(!nnOutput->hasOptimisticPolicyHead || nnOutput->optimisticPolicyHeadProbs == NULL) {
+          optimisticHead["status"] = "unavailable";
+          optimisticHead["reason"] = "modelHasNoDistinctOptimisticPolicyHead";
+          optimisticHead["distribution"] = nullptr;
+        }
+        else {
+          optimisticHead["status"] = "available";
+          optimisticHead["distribution"] = policyArray(nnOutput->optimisticPolicyHeadProbs);
+        }
+        policyDiagnostics["optimisticHead"] = optimisticHead;
+        policyDiagnostics["afterOptimismBlend"] = policyArray(nnOutput->policyProbs);
+        const float* effectiveRootPrior = nnOutput->getPolicyProbsMaybeNoised();
+        policyDiagnostics["effectiveRootPrior"] = policyArray(effectiveRootPrior);
+        policyDiagnostics["optimism"] = {
+          {"rootCoefficientUsed", nnOutput->policyOptimismUsed},
+          {"configuredRootCoefficient", searchParams.rootPolicyOptimism},
+          {"nonRootCoefficient", searchParams.policyOptimism}
+        };
+
+        const double effectiveRootTemperature = interpolateEarly(
+          searchParams.chosenMoveTemperatureHalflife,
+          searchParams.rootPolicyTemperatureEarly,
+          searchParams.rootPolicyTemperature
+        );
+        bool avoidMoveRescalingApplied = false;
+        const std::vector<int>& avoidMoveUntilByLoc = rootPla == P_BLACK ? avoidMoveUntilByLocBlack : avoidMoveUntilByLocWhite;
+        if(avoidMoveUntilRescaleRoot && avoidMoveUntilByLoc.size() > 0) {
+          testAssert(avoidMoveUntilByLoc.size() >= Board::MAX_ARR_SIZE);
+          bool hasAvoidedPrior = false;
+          bool hasAllowedPrior = false;
+          for(Loc loc = 0; loc < Board::MAX_ARR_SIZE; loc++) {
+            if(!(board.isOnBoard(loc) || loc == Board::PASS_LOC))
+              continue;
+            const float prior = effectiveRootPrior[getPos(loc)];
+            if(prior <= 0.0f)
+              continue;
+            if(avoidMoveUntilByLoc[loc] > 0)
+              hasAvoidedPrior = true;
+            else
+              hasAllowedPrior = true;
+          }
+          avoidMoveRescalingApplied = hasAvoidedPrior && hasAllowedPrior;
+        }
+        const bool rootHintApplied = rootHintLoc != Board::NULL_LOC &&
+          effectiveRootPrior[getPos(rootHintLoc)] >= 0.0f;
+        policyDiagnostics["effectiveRootPriorProcessing"] = {
+          {"legalMoveFilteringApplied", true},
+          {"nnPolicyTemperature", searchParams.nnPolicyTemperature},
+          {"rootPolicyTemperatureApplied", effectiveRootTemperature != 1.0},
+          {"effectiveRootPolicyTemperature", effectiveRootTemperature},
+          {"dirichletNoiseApplied", searchParams.rootNoiseEnabled},
+          {"avoidMoveRescalingApplied", avoidMoveRescalingApplied},
+          {"rootHintApplied", rootHintApplied},
+          {"wideRootNoise", searchParams.wideRootNoise},
+          {"wideRootNoiseIsIncludedInEffectivePrior", false},
+          {"antiMirrorAffectsPolicy", false},
+          {"rootArrayContainsPostRootTransforms", nnOutput->noisedPolicyProbs != NULL}
+        };
+      }
+      diagnostics["policy"] = policyDiagnostics;
+    }
+
+    if(diagnosticsOptions->includeChildNNValues || diagnosticsOptions->includeSelectionBreakdown) {
+      json moveDetails = json::array();
+      for(int i = 0; i < buf.size(); i++) {
+        const AnalysisData& data = buf[i];
+        json detail;
+        detail["move"] = Location::toString(data.move, board);
+
+        if(diagnosticsOptions->includeChildNNValues) {
+          const NNOutput* childNNOutput = data.node != NULL ? data.node->getNNOutput() : NULL;
+          json childNN;
+          if(childNNOutput == NULL) {
+            childNN["available"] = false;
+            childNN["reason"] = "childNNOutputUnavailable";
+          }
+          else {
+            childNN["available"] = true;
+            childNN["perspective"] = flipPerspective ? "BLACK" : "WHITE";
+            childNN["winProbability"] = Global::roundDynamic(
+              flipPerspective ? childNNOutput->whiteLossProb : childNNOutput->whiteWinProb, OUTPUT_PRECISION);
+            childNN["lossProbability"] = Global::roundDynamic(
+              flipPerspective ? childNNOutput->whiteWinProb : childNNOutput->whiteLossProb, OUTPUT_PRECISION);
+            childNN["noResultProbability"] = Global::roundDynamic(childNNOutput->whiteNoResultProb,OUTPUT_PRECISION);
+            childNN["scoreMeanPoints"] = Global::roundDynamic(childNNOutput->whiteScoreMean * flipFactor,OUTPUT_PRECISION);
+            const double childScoreMean = childNNOutput->whiteScoreMean;
+            childNN["scoreStdevPoints"] = Global::roundDynamic(
+              sqrt(std::max(0.0, (double)childNNOutput->whiteScoreMeanSq - childScoreMean*childScoreMean)), OUTPUT_PRECISION);
+            childNN["leadPoints"] = Global::roundDynamic(childNNOutput->whiteLead * flipFactor,OUTPUT_PRECISION);
+            childNN["shorttermWinlossErrorInWinrate"] = childNNOutput->shorttermWinlossError < 0.0f
+              ? json(nullptr)
+              : json(Global::roundDynamic(childNNOutput->shorttermWinlossError * 0.5,OUTPUT_PRECISION));
+            childNN["shorttermScoreErrorPoints"] = childNNOutput->shorttermScoreError < 0.0f
+              ? json(nullptr)
+              : json(Global::roundDynamic(childNNOutput->shorttermScoreError,OUTPUT_PRECISION));
+            childNN["timeLeftTurns"] = childNNOutput->varTimeLeft < 0.0f
+              ? json(nullptr)
+              : json(Global::roundDynamic(childNNOutput->varTimeLeft,OUTPUT_PRECISION));
+          }
+          detail["childNN"] = childNN;
+        }
+
+        if(diagnosticsOptions->includeSelectionBreakdown) {
+          json selection;
+          selection["preLcb"] = Global::roundDynamic(data.playSelectionValuePreLcb,OUTPUT_PRECISION);
+          selection["postLcb"] = Global::roundDynamic(data.playSelectionValuePostLcb,OUTPUT_PRECISION);
+          selection["playSelectionValue"] = Global::roundDynamic(data.playSelectionValue,OUTPUT_PRECISION);
+          selection["lcbCandidateEligible"] = data.lcbCandidateEligible;
+          selection["lcbAdjustmentApplied"] = data.lcbAdjustmentApplied;
+          selection["utilityLcb"] = Global::roundDynamic(data.lcb * flipFactor,OUTPUT_PRECISION);
+          selection["lcbRadius"] = Global::roundDynamic(data.radius,OUTPUT_PRECISION);
+          detail["selection"] = selection;
+        }
+        moveDetails.push_back(detail);
+      }
+      diagnostics["moveDetails"] = moveDetails;
+    }
   }
 
   // Raw policy prior

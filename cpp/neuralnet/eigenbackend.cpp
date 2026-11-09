@@ -2546,6 +2546,26 @@ void NeuralNet::getOutput(
     const float* policySrcBuf = policyData + row * numPolicyChannels * nnXLen * nnYLen;
     float* policyProbs = output->policyProbs;
 
+    const bool hasOptimisticHead = (numPolicyChannels == 2 || (numPolicyChannels == 4 && modelVersion >= 16));
+    if(inputBufs[row]->capturePolicyHeads) {
+      output->allocatePolicyHeadEvidence(hasOptimisticHead);
+      if(hasOptimisticHead) {
+        for(int i = 0; i<nnXLen*nnYLen; i++) {
+          policyProbsTmp[i] = policySrcBuf[i*numPolicyChannels];
+        }
+        SymmetryHelpers::copyOutputsWithSymmetry(policyProbsTmp, output->basePolicyHeadProbs, 1, nnYLen, nnXLen, inputBufs[row]->symmetry);
+        for(int i = 0; i<nnXLen*nnYLen; i++)
+          policyProbsTmp[i] = policySrcBuf[i*numPolicyChannels+1];
+        SymmetryHelpers::copyOutputsWithSymmetry(policyProbsTmp, output->optimisticPolicyHeadProbs, 1, nnYLen, nnXLen, inputBufs[row]->symmetry);
+        output->basePolicyHeadProbs[nnXLen*nnYLen] = policyPassSrcBuf[0];
+        output->optimisticPolicyHeadProbs[nnXLen*nnYLen] = policyPassSrcBuf[1];
+      }
+      else {
+        SymmetryHelpers::copyOutputsWithSymmetry(policySrcBuf, output->basePolicyHeadProbs, 1, nnYLen, nnXLen, inputBufs[row]->symmetry);
+        output->basePolicyHeadProbs[nnXLen*nnYLen] = policyPassSrcBuf[0];
+      }
+    }
+
     // These are in logits, the client does the postprocessing to turn them into
     // policy probabilities and white game outcome probabilities
     // Also we don't fill in the nnHash here either

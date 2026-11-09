@@ -1011,6 +1011,29 @@ void MetalProcess::processPolicy(
   float* targetBuffer = &buffers.policyResults[row * buffers.singlePolicyResultElts * buffers.policyResultChannels];
   const auto policyOptimism = inputBuf->policyOptimism;
 
+  if(inputBuf->capturePolicyHeads) {
+    const bool hasOptimisticHead = buffers.policyResultChannels > 1;
+    currentOutput->allocatePolicyHeadEvidence(hasOptimisticHead);
+    const float* rawPolicy = &buffers.policyResults[row * buffers.singlePolicyResultElts * buffers.policyResultChannels];
+    if(hasOptimisticHead) {
+      SymmetryHelpers::copyOutputsWithSymmetry(
+        rawPolicy, currentOutput->basePolicyHeadProbs, 1, gpuHandle->nnYLen, gpuHandle->nnXLen, inputBuf->symmetry);
+      SymmetryHelpers::copyOutputsWithSymmetry(
+        rawPolicy + buffers.singlePolicyResultElts, currentOutput->optimisticPolicyHeadProbs,
+        1, gpuHandle->nnYLen, gpuHandle->nnXLen, inputBuf->symmetry);
+      currentOutput->basePolicyHeadProbs[buffers.singlePolicyProbsElts - 1] =
+        buffers.policyPassResults[row * buffers.policyResultChannels];
+      currentOutput->optimisticPolicyHeadProbs[buffers.singlePolicyProbsElts - 1] =
+        buffers.policyPassResults[row * buffers.policyResultChannels + 1];
+    }
+    else {
+      SymmetryHelpers::copyOutputsWithSymmetry(
+        rawPolicy, currentOutput->basePolicyHeadProbs, 1, gpuHandle->nnYLen, gpuHandle->nnXLen, inputBuf->symmetry);
+      currentOutput->basePolicyHeadProbs[buffers.singlePolicyProbsElts - 1] =
+        buffers.policyPassResults[row * buffers.policyResultChannels];
+    }
+  }
+
   if(buffers.policyResultChannels == 1) {
     currentOutput->policyProbs[buffers.singlePolicyProbsElts - 1] =
       buffers.policyPassResults[row * buffers.policyResultChannels];

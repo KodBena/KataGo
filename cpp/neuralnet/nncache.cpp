@@ -481,6 +481,10 @@ size_t nnOutputFootprintBytes(const NNOutput& out) {
     bytes += (size_t)out.nnXLen * (size_t)out.nnYLen * sizeof(float);
   if(out.noisedPolicyProbs != NULL)
     bytes += (size_t)NNPos::MAX_NN_POLICY_SIZE * sizeof(float);
+  if(out.basePolicyHeadProbs != NULL)
+    bytes += (size_t)NNPos::MAX_NN_POLICY_SIZE * sizeof(float);
+  if(out.optimisticPolicyHeadProbs != NULL)
+    bytes += (size_t)NNPos::MAX_NN_POLICY_SIZE * sizeof(float);
   return bytes;
 }
 

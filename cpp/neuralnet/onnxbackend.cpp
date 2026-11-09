@@ -1101,6 +1101,21 @@ void NeuralNet::getOutput(
       const float* policySrcBuf = policyData + row * numPolicyChannels * nnXLen * nnYLen;
       float* policyProbs = output->policyProbs;
 
+      const bool hasOptimisticHead = (numPolicyChannels == 2 || (numPolicyChannels == 4 && modelVersion >= 16));
+      if(inputBufs[row]->capturePolicyHeads) {
+        output->allocatePolicyHeadEvidence(hasOptimisticHead);
+        if(hasOptimisticHead) {
+          SymmetryHelpers::copyOutputsWithSymmetry(policySrcBuf, output->basePolicyHeadProbs, 1, nnYLen, nnXLen, inputBufs[row]->symmetry);
+          SymmetryHelpers::copyOutputsWithSymmetry(policySrcBuf + nnXLen * nnYLen, output->optimisticPolicyHeadProbs, 1, nnYLen, nnXLen, inputBufs[row]->symmetry);
+          output->basePolicyHeadProbs[nnXLen * nnYLen] = policyPassSrcBuf[0];
+          output->optimisticPolicyHeadProbs[nnXLen * nnYLen] = policyPassSrcBuf[1];
+        }
+        else {
+          SymmetryHelpers::copyOutputsWithSymmetry(policySrcBuf, output->basePolicyHeadProbs, 1, nnYLen, nnXLen, inputBufs[row]->symmetry);
+          output->basePolicyHeadProbs[nnXLen * nnYLen] = policyPassSrcBuf[0];
+        }
+      }
+
       if(numPolicyChannels == 2 || (numPolicyChannels == 4 && modelVersion >= 16)) {
         // NCHW: channel 0 = base logits, channel 1 = optimism logits.
         for(int i = 0; i < nnXLen * nnYLen; i++) {

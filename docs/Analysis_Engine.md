@@ -396,13 +396,13 @@ Explanation of fields (including some optional fields not present in the above q
    * `includeDiagnostics (false or object)`: Optional. If omitted or `false`, no `diagnostics` response field is added. To enable the versioned diagnostics envelope, provide an object with:
       * `version (integer)`: Required. Must be `1`.
       * `level (string)`: Required. Must be `root` or `rootMoves`.
-      * `includePolicyHeads (boolean)`: Optional. Defaults to `true`.
-      * `includeChildNNValues (boolean)`: Optional. Defaults to `true`.
-      * `includeSelectionBreakdown (boolean)`: Optional. Defaults to `true`.
+      * `includePolicyHeads (boolean)`: Optional. Defaults to `true` at both levels.
+      * `includeChildNNValues (boolean)`: Optional. Defaults to `false` at `root` and `true` at `rootMoves`.
+      * `includeSelectionBreakdown (boolean)`: Optional. Defaults to `false` at `root` and `true` at `rootMoves`.
 
      The option is a reporting control, not a search parameter, and does not belong in `overrideSettings`. Invalid types, unsupported versions, missing required fields, unknown levels or option names, and non-boolean detail switches produce a field-specific analysis error. `true` by itself is not a valid enabling value; use the versioned object.
 
-     In the current metadata-envelope implementation, the response contains model identity, perspective, PV length, and effective search parameters. The accepted `level` and detail switches reserve the scope of the later root-move, policy-head, child-NN, and selection diagnostics; those data sections are not emitted yet.
+     At `level: "root"`, the response includes the root policy-head evidence when `includePolicyHeads` is enabled; the two move-specific switches must be false. At `level: "rootMoves"`, immediate root-move child NN values and selection decomposition are enabled by default and can be disabled independently. Explicitly enabling either move-specific switch at `level: "root"` is an error. The response remains additive: existing `moveInfos` and `rootInfo` fields retain their original meanings.
    * `includePVVisits (boolean)`: Optional. If true, report the number of visits for each move in any reported pv.
    * `includeNoResultValue (boolean)`: Optional. If true, report the predicted no-result probability for each move.
    * `avoidMoves (list of dicts)`: Optional. Prohibit the search from exploring the specified moves for the specified player, until a certain number of ply deep in the search. Each dict must contain these fields:
@@ -539,23 +539,52 @@ See formatted response.
 
 #### Opt-in `diagnostics` response object
 
-When `includeDiagnostics` is enabled, the ordinary analysis response gains an additive `diagnostics` object. The same envelope is included on successful partial and final analysis reports. If a request terminates with `noResults`, the metadata-only envelope is included there as well; that response does not claim that a search result was produced.
+When `includeDiagnostics` is enabled, the ordinary analysis response gains an additive `diagnostics` object. The same payload is included on successful partial and final analysis reports. If a request terminates with `noResults`, the metadata envelope is included there as well; root policy and move details are omitted when there is no reportable search result.
 
-The current schema is:
+The v1 payload has the following shape (arrays abbreviated):
 
 ```json
 {
   "diagnostics": {
     "schemaVersion": 1,
-    "model": {
-      "internalName": "model-name-from-query_models"
-    },
-    "perspective": {
-      "requested": "sideToMove",
-      "resolvedPlayer": "BLACK"
-    },
+    "model": { "internalName": "model-name-from-query_models" },
+    "perspective": { "requested": "sideToMove", "resolvedPlayer": "BLACK" },
     "analysisPVLen": 15,
-    "searchParams": {}
+    "searchParams": {},
+    "policy": {
+      "arrayOrder": "rowMajorBoardPointsThenPass",
+      "boardWidth": 19,
+      "boardHeight": 19,
+      "passIndex": 361,
+      "ordinaryHead": [0.1, 0.2, "..."],
+      "optimisticHead": {
+        "status": "available",
+        "distribution": [0.2, 0.1, "..."]
+      },
+      "afterOptimismBlend": [0.15, 0.15, "..."],
+      "effectiveRootPrior": [0.14, 0.16, "..."],
+      "optimism": {
+        "rootCoefficientUsed": 0.5,
+        "configuredRootCoefficient": 0.5,
+        "nonRootCoefficient": 0.25
+      },
+      "effectiveRootPriorProcessing": {}
+    },
+    "moveDetails": [
+      {
+        "move": "Q16",
+        "childNN": { "available": true, "perspective": "BLACK" },
+        "selection": {
+          "preLcb": 12.0,
+          "postLcb": 18.0,
+          "playSelectionValue": 17.5,
+          "lcbCandidateEligible": true,
+          "lcbAdjustmentApplied": true,
+          "utilityLcb": 0.3,
+          "lcbRadius": 0.1
+        }
+      }
+    ]
   }
 }
 ```
@@ -569,9 +598,32 @@ Fields:
    * `analysisPVLen (integer)`: Effective PV length for this analysis request. It is reported separately because it is an analysis-engine option, not a `SearchParams` member.
    * `searchParams (object)`: Complete effective `SearchParams` snapshot for this request, using the same names and serialization as `query_search_params`. It reflects the per-query configuration after `overrideSettings` and direct per-query parameter controls have been applied. It is therefore the authoritative settings snapshot for this analysis, whereas `query_search_params` reports startup-loaded defaults.
 
-The existing `moveInfos` and `rootInfo` values continue to use the analysis perspective configured by `reportAnalysisWinratesAs`. The `diagnostics.perspective` object makes that convention explicit and resolves `sideToMove` to the concrete player at the analyzed root. It does not change or reinterpret existing analysis values.
+The existing `moveInfos` and `rootInfo` values continue to use the analysis perspective configured by `reportAnalysisWinratesAs`. The `diagnostics.perspective` object makes that convention explicit and resolves `sideToMove` to the concrete player at the analyzed root. Child NN predictions in `moveDetails` use that same report perspective; their probabilities are swapped as necessary and their signed score values are converted from White perspective. Root raw NN predictions remain in the existing `rootInfo` fields and are not duplicated.
 
-This checkpoint emits only the metadata fields shown above. The parsed `level` and detail switches do not yet cause policy-head arrays, child NN values, root-move details, or selection decomposition to appear; those are separate implementation checkpoints. Existing response fields are unchanged, and consumers should continue to tolerate additive top-level fields.
+`diagnostics.policy` is present when `includePolicyHeads` is true:
+
+   * `arrayOrder`: Board points in row-major order from top-left, followed by pass. `passIndex` is `boardWidth * boardHeight`. Illegal board points are JSON `null`; the pass entry is always the final element.
+   * `ordinaryHead`: The ordinary/base head distribution after independent post-processing with the same legal-move mask, NN policy temperature, output scaling, and passing rule used by the normal evaluator. It is not a raw-logit array.
+   * `optimisticHead`: An object with `status` and `distribution`. `status: "unavailable"` with a reason is returned when the model has no distinct optimistic head; the ordinary head is never duplicated as a substitute.
+   * `afterOptimismBlend`: The actual policy distribution after KataGo's optimism blend. The model blends the head logits before softmax; this field is the resulting distribution used as the pre-root-transform policy.
+   * `effectiveRootPrior`: The actual root prior after root-specific policy temperature, Dirichlet noise, avoid-move rescaling, and root-hint processing where those transformations apply. It is separate from `afterOptimismBlend`.
+   * `optimism.rootCoefficientUsed`: The coefficient actually used for this root NN evaluation. `configuredRootCoefficient` and `nonRootCoefficient` report the effective root and non-root search settings.
+   * `effectiveRootPriorProcessing`: Describes the common filtering/temperature and root-specific transformations. `wideRootNoise` is reported separately because that search-time weighting is not baked into the prior array (`wideRootNoiseIsIncludedInEffectivePrior` is false). `rootArrayContainsPostRootTransforms` indicates whether the NN output carries a separately materialized root-transformed array.
+
+`diagnostics.moveDetails` is present when either move-specific switch is enabled. It contains one entry per reported immediate root move, keyed by `move`:
+
+   * `childNN.available`: Whether the immediate child node has an NN output. If false, `reason` explains that it is unavailable; searched values are never substituted for a missing raw NN prediction.
+   * `childNN.perspective`: The same concrete report perspective used by `moveInfos` and `rootInfo`.
+   * `childNN.winProbability`, `lossProbability`, and `noResultProbability`: Raw neural-network probabilities for the position after the candidate move.
+   * `childNN.scoreMeanPoints`, `scoreStdevPoints`, and `leadPoints`: Raw post-move NN score predictions, in points.
+   * `childNN.shorttermWinlossErrorInWinrate`: Raw predicted short-term winrate error, in winrate units. `shorttermScoreErrorPoints` is in points. Unsupported model outputs are JSON `null` rather than a sentinel or searched statistic.
+   * `childNN.varTimeLeft`: The model's raw time-left/remaining-game-variance prediction. Its units are model-specific; it is `null` when unsupported.
+   * `selection.preLcb`: Selection weight entering the LCB adjustment, after the pre-existing root exploration-weight reduction.
+   * `selection.postLcb`: Selection weight immediately after the LCB adjustment, before chosen-move subtraction/pruning, optional human-policy blending, and later scaling.
+   * `selection.playSelectionValue`: The existing final value used to produce `moveInfos.order`. It is intentionally distinct from `postLcb`.
+   * `selection.lcbCandidateEligible`, `lcbAdjustmentApplied`, `utilityLcb`, and `lcbRadius`: Eligibility, whether the best-LCB adjustment changed this move's weight, and the corresponding utility/radius values from the existing search calculation.
+
+The selection values are emitted from the same `getPlaySelectionValues` calculation that produces KataGo's move ordering; diagnostics do not independently reimplement the LCB formula. `moveInfos.visits` remains child-node visits, while `moveInfos.edgeVisits` remains root-edge allocation. The diagnostics payload does not alter either count or the selected move.
 
 
 **All values will be from the perspective of `reportAnalysisWinratesAs` as specified in the analysis config file.**

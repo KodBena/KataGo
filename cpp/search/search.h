@@ -22,6 +22,7 @@
 #include "../search/mutexpool.h"
 #include "../search/reportedsearchvalues.h"
 #include "../search/searchparams.h"
+#include "../search/searchdiagnostics.h"
 #include "../search/searchprint.h"
 #include "../search/timecontrols.h"
 
@@ -124,6 +125,8 @@ struct Search {
   double mirrorCenterSymmetryError;
 
   bool alwaysIncludeOwnerMap;
+  // Whether the current request needs independently retained root policy-head evidence.
+  bool captureRootPolicyHeads;
 
   //Which of nnEvaluator's attached cache contexts this search's evaluations are earned by.
   //Carried rather than derived: only the request knows which context it is studying, and only
@@ -266,6 +269,7 @@ struct Search {
 
   //Clear all results of search and sets a new position or something else
   void setPosition(Player pla, const Board& board, const BoardHistory& history);
+  void setCaptureRootPolicyHeads(bool enabled);
 
   void setPlayerAndClearHistory(Player pla);
   void setPlayerIfNew(Player pla);
@@ -431,10 +435,12 @@ struct Search {
 
   //Get detailed analysis data, designed for lz-analyze and kata-analyze commands.
   void getAnalysisData(
-    std::vector<AnalysisData>& buf, int minMovesToTryToGet, bool includeWeightFactors, int maxPVDepth, bool duplicateForSymmetries
+    std::vector<AnalysisData>& buf, int minMovesToTryToGet, bool includeWeightFactors, int maxPVDepth,
+    bool duplicateForSymmetries, bool includeSelectionBreakdown = false
   ) const;
   void getAnalysisData(
-    const SearchNode& node, std::vector<AnalysisData>& buf, int minMovesToTryToGet, bool includeWeightFactors, int maxPVDepth, bool duplicateForSymmetries
+    const SearchNode& node, std::vector<AnalysisData>& buf, int minMovesToTryToGet, bool includeWeightFactors,
+    int maxPVDepth, bool duplicateForSymmetries, bool includeSelectionBreakdown = false
   ) const;
 
   //Append the PV from node n onward (not including the move if any that reached node n)
@@ -489,7 +495,8 @@ struct Search {
     int analysisPVLen, bool preventEncore, bool includePolicy,
     bool includeOwnership, bool includeOwnershipStdev, bool includeMovesOwnership, bool includeMovesOwnershipStdev, bool includePVVisits,
     bool includeNoResultValue,
-    nlohmann::json& ret
+    nlohmann::json& ret,
+    const AnalysisDiagnosticsOptions* diagnosticsOptions = NULL
   ) const;
 
 
@@ -789,7 +796,11 @@ private:
     const SearchNode& node,
     std::vector<Loc>& locs, std::vector<double>& playSelectionValues, std::vector<double>* retVisitCounts, double scaleMaxToAtLeast,
     bool allowDirectPolicyMoves, bool alwaysComputeLcb, bool neverUseLcb,
-    double lcbBuf[NNPos::MAX_NN_POLICY_SIZE], double radiusBuf[NNPos::MAX_NN_POLICY_SIZE]
+    double lcbBuf[NNPos::MAX_NN_POLICY_SIZE], double radiusBuf[NNPos::MAX_NN_POLICY_SIZE],
+    std::vector<double>* preLcbValues = NULL,
+    std::vector<double>* postLcbValues = NULL,
+    std::vector<bool>* lcbEligible = NULL,
+    std::vector<bool>* lcbAdjustmentApplied = NULL
   ) const;
 
   AnalysisData getAnalysisDataOfSingleChild(

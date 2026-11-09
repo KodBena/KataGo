@@ -6,6 +6,10 @@ AnalysisData::AnalysisData()
   :move(Board::NULL_LOC),
    numVisits(0),
    playSelectionValue(0.0),
+   playSelectionValuePreLcb(0.0),
+   playSelectionValuePostLcb(0.0),
+   lcbCandidateEligible(false),
+   lcbAdjustmentApplied(false),
    lcb(0.0),
    radius(0.0),
    utility(0.0),
@@ -38,6 +42,10 @@ AnalysisData::AnalysisData(const AnalysisData& other)
   :move(other.move),
    numVisits(other.numVisits),
    playSelectionValue(other.playSelectionValue),
+   playSelectionValuePreLcb(other.playSelectionValuePreLcb),
+   playSelectionValuePostLcb(other.playSelectionValuePostLcb),
+   lcbCandidateEligible(other.lcbCandidateEligible),
+   lcbAdjustmentApplied(other.lcbAdjustmentApplied),
    lcb(other.lcb),
    radius(other.radius),
    utility(other.utility),
@@ -70,6 +78,10 @@ AnalysisData::AnalysisData(AnalysisData&& other) noexcept
   :move(other.move),
    numVisits(other.numVisits),
    playSelectionValue(other.playSelectionValue),
+   playSelectionValuePreLcb(other.playSelectionValuePreLcb),
+   playSelectionValuePostLcb(other.playSelectionValuePostLcb),
+   lcbCandidateEligible(other.lcbCandidateEligible),
+   lcbAdjustmentApplied(other.lcbAdjustmentApplied),
    lcb(other.lcb),
    radius(other.radius),
    utility(other.utility),
@@ -107,6 +119,10 @@ AnalysisData& AnalysisData::operator=(const AnalysisData& other) {
   move = other.move;
   numVisits = other.numVisits;
   playSelectionValue = other.playSelectionValue;
+  playSelectionValuePreLcb = other.playSelectionValuePreLcb;
+  playSelectionValuePostLcb = other.playSelectionValuePostLcb;
+  lcbCandidateEligible = other.lcbCandidateEligible;
+  lcbAdjustmentApplied = other.lcbAdjustmentApplied;
   lcb = other.lcb;
   radius = other.radius;
   utility = other.utility;
@@ -142,6 +158,10 @@ AnalysisData& AnalysisData::operator=(AnalysisData&& other) noexcept {
   move = other.move;
   numVisits = other.numVisits;
   playSelectionValue = other.playSelectionValue;
+  playSelectionValuePreLcb = other.playSelectionValuePreLcb;
+  playSelectionValuePostLcb = other.playSelectionValuePostLcb;
+  lcbCandidateEligible = other.lcbCandidateEligible;
+  lcbAdjustmentApplied = other.lcbAdjustmentApplied;
   lcb = other.lcb;
   radius = other.radius;
   utility = other.utility;

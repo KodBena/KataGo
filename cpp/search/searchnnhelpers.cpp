@@ -19,6 +19,7 @@ void Search::computeRootNNEvaluation(NNResultBuf& nnResultBuf, bool includeOwner
   nnInputParams.nnPolicyTemperature = searchParams.nnPolicyTemperature;
   nnInputParams.avoidMYTDaggerHack = searchParams.avoidMYTDaggerHackPla == pla;
   nnInputParams.policyOptimism = searchParams.rootPolicyOptimism;
+  nnInputParams.capturePolicyHeads = captureRootPolicyHeads;
   if(searchParams.playoutDoublingAdvantage != 0) {
     Player playoutDoublingAdvantagePla = getPlayoutDoublingAdvantagePla();
     nnInputParams.playoutDoublingAdvantage = (
@@ -43,6 +44,7 @@ MiscNNInputParams Search::paramsForHumanEvaluator(const MiscNNInputParams& nnInp
   MiscNNInputParams humanNNInputParams = nnInputParams;
   //Featurize for the human net per its own resolution (its own declaration when the params are auto),
   //which may differ from the modes the search itself is using.
+  humanNNInputParams.capturePolicyHeads = false;
   humanNNInputParams.passAliveSuicideRulesOverride =
     resolveAlwaysComputePassAliveUnderSuicideRules(searchParams, humanEvaluator) ? 1 : 0;
   humanNNInputParams.excludeTerritoryAdjAtariOverride =
@@ -85,6 +87,7 @@ bool Search::initNodeNNOutput(
   nnInputParams.nnPolicyTemperature = searchParams.nnPolicyTemperature;
   nnInputParams.avoidMYTDaggerHack = searchParams.avoidMYTDaggerHackPla == thread.pla;
   nnInputParams.policyOptimism = isRoot ? searchParams.rootPolicyOptimism : searchParams.policyOptimism;
+  nnInputParams.capturePolicyHeads = isRoot && captureRootPolicyHeads;
   if(searchParams.playoutDoublingAdvantage != 0) {
     Player playoutDoublingAdvantagePla = getPlayoutDoublingAdvantagePla();
     nnInputParams.playoutDoublingAdvantage = (
@@ -211,6 +214,7 @@ bool Search::maybeRecomputeExistingNNOutput(
       //If humanSL is missing, but we want it, we need to recompute.
       //Also do so when ignoring history pre root
       if(nnOutput->whiteOwnerMap == NULL ||
+         (captureRootPolicyHeads && !nnOutput->policyHeadEvidenceCaptured) ||
          (searchParams.conservativePass && thread.history.passWouldEndGame(thread.board,thread.pla)) ||
          searchParams.rootNumSymmetriesToSample > 1 ||
          searchParams.rootPolicyOptimism != searchParams.policyOptimism ||
