@@ -48,7 +48,7 @@ class PolicyDiagnosticsUnavailable(TypedDict, total=False):
 PolicyDiagnostics = (PolicyDiagnosticsAvailable) | (PolicyDiagnosticsUnavailable)
 
 class ChildNNAvailable(TypedDict, total=False):
-    available: Required[Literal[true]]
+    available: Required[Literal[True]]
     perspective: Required[Literal["WHITE", "BLACK"]]
     winProbability: Required[int | float]
     lossProbability: Required[int | float]
@@ -61,7 +61,7 @@ class ChildNNAvailable(TypedDict, total=False):
     timeLeftTurns: Required[int | float | None]
 
 class ChildNNUnavailable(TypedDict, total=False):
-    available: Required[Literal[false]]
+    available: Required[Literal[False]]
     reason: Required[str]
 
 ChildNN = (ChildNNAvailable) | (ChildNNUnavailable)
@@ -77,8 +77,8 @@ class SelectionDiagnostics(TypedDict, total=False):
 
 class MoveDetail(TypedDict, total=False):
     move: Required[str]
-    childNN: NotRequired[ChildNN]
-    selection: NotRequired[SelectionDiagnostics]
+    childNN: Required[ChildNN]
+    selection: Required[SelectionDiagnostics]
 
 class VisitOvershoot(TypedDict, total=False):
     target: Required[int]
@@ -98,8 +98,8 @@ class VisitCheckpointFinal(TypedDict, total=False):
 
 class VisitCheckpointNoResults(TypedDict, total=False):
     actualRootVisits: Required[None]
-    triggeredTargets: Required[list[Any]]
-    overshoot: Required[list[Any]]
+    triggeredTargets: Required[list[int]]
+    overshoot: Required[list[VisitOvershoot]]
     unreachedTargets: Required[list[int]]
 
 VisitCheckpoint = (VisitCheckpointPartial) | (VisitCheckpointFinal) | (VisitCheckpointNoResults)
@@ -130,14 +130,14 @@ class AnalysisResult(TypedDict, total=False):
     isDuringSearch: Required[bool]
     moveInfos: Required[list[AnalysisMoveInfo]]
     rootInfo: Required[AnalysisRootInfo]
-    diagnostics: Required[AnalysisDiagnostics]
+    diagnostics: Required[AnalysisResultDiagnostics]
 
 class NoResults(TypedDict, total=False):
     id: Required[str]
     turnNumber: Required[int]
-    isDuringSearch: Required[Literal[false]]
-    noResults: Required[Literal[true]]
-    diagnostics: Required[AnalysisDiagnostics]
+    isDuringSearch: Required[Literal[False]]
+    noResults: Required[Literal[True]]
+    diagnostics: Required[NoResultsDiagnostics]
 
 class AnalysisError(TypedDict, total=False):
     error: Required[str]
@@ -148,5 +148,13 @@ class AnalysisWarning(TypedDict, total=False):
     warning: Required[str]
     field: NotRequired[str]
     id: NotRequired[str]
+
+class AnalysisResultDiagnostics(AnalysisDiagnostics, total=False):
+    moveDetails: Required[list[MoveDetail]]
+    policy: Required[PolicyDiagnostics]
+    visitCheckpoint: Required[VisitCheckpoint]
+
+class NoResultsDiagnostics(AnalysisDiagnostics, total=False):
+    visitCheckpoint: Required[VisitCheckpoint]
 
 AnalysisResponse = AnalysisResult | NoResults | AnalysisError | AnalysisWarning

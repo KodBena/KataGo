@@ -344,7 +344,9 @@
     "MoveDetail": {
       "type": "object",
       "required": [
-        "move"
+        "move",
+        "childNN",
+        "selection"
       ],
       "properties": {
         "move": {
@@ -412,7 +414,12 @@
           }
         }
       },
-      "additionalProperties": true
+      "additionalProperties": true,
+      "not": {
+        "required": [
+          "unreachedTargets"
+        ]
+      }
     },
     "VisitCheckpointFinal": {
       "type": "object",
@@ -448,7 +455,12 @@
           }
         }
       },
-      "additionalProperties": true
+      "additionalProperties": true,
+      "not": {
+        "required": [
+          "pendingTargets"
+        ]
+      }
     },
     "VisitCheckpointNoResults": {
       "type": "object",
@@ -464,11 +476,18 @@
         },
         "triggeredTargets": {
           "type": "array",
-          "maxItems": 0
+          "maxItems": 0,
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
         },
         "overshoot": {
           "type": "array",
-          "maxItems": 0
+          "maxItems": 0,
+          "items": {
+            "$ref": "#/$defs/VisitOvershoot"
+          }
         },
         "unreachedTargets": {
           "type": "array",
@@ -478,7 +497,12 @@
           }
         }
       },
-      "additionalProperties": true
+      "additionalProperties": true,
+      "not": {
+        "required": [
+          "pendingTargets"
+        ]
+      }
     },
     "VisitCheckpoint": {
       "oneOf": [
@@ -610,7 +634,7 @@
           "$ref": "#/$defs/AnalysisRootInfo"
         },
         "diagnostics": {
-          "$ref": "#/$defs/AnalysisDiagnostics"
+          "$ref": "#/$defs/AnalysisResultDiagnostics"
         }
       },
       "additionalProperties": true
@@ -639,7 +663,7 @@
           "const": true
         },
         "diagnostics": {
-          "$ref": "#/$defs/AnalysisDiagnostics"
+          "$ref": "#/$defs/NoResultsDiagnostics"
         }
       },
       "not": {
@@ -693,6 +717,34 @@
         }
       },
       "additionalProperties": true
+    },
+    "AnalysisResultDiagnostics": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/AnalysisDiagnostics"
+        },
+        {
+          "type": "object",
+          "required": [
+            "policy",
+            "moveDetails",
+            "visitCheckpoint"
+          ]
+        }
+      ]
+    },
+    "NoResultsDiagnostics": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/AnalysisDiagnostics"
+        },
+        {
+          "type": "object",
+          "required": [
+            "visitCheckpoint"
+          ]
+        }
+      ]
     }
   }
 }

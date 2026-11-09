@@ -7,13 +7,7 @@ from .errors import SanityCheckError, check_error
 from .evidence import CheckOutcome
 from .models import AnalysisPosition, ValidatedAnalysis
 from .protocol.analysis_response import validate_analysis_wire_message
-from .settings import (
-    DIAGNOSTIC_POLICY_FIELDS,
-    EXPECTED_MODELS,
-    MOVE_DETAIL_FIELDS,
-    RESEARCH_PARAM_FIELDS,
-    VISIT_TARGETS,
-)
+from .settings import EXPECTED_MODELS, RESEARCH_PARAM_FIELDS, VISIT_TARGETS
 
 
 _ANALYSIS_CHECK_ID = "katago.analysis.response_contract"
@@ -42,20 +36,6 @@ def _require_sequence(
             f"{path} must be an array; received {type(value).__name__}.",
             check_id=_ANALYSIS_CHECK_ID,
             failure_code="expected_array",
-            context={"path": path, **dict(context or {})},
-            observed={"actualType": type(value).__name__},
-        )
-    return value
-
-
-def _require_container(
-    value: Any, path: str, *, context: Mapping[str, object] | None = None
-) -> Mapping[str, Any] | list[Any]:
-    if not isinstance(value, (Mapping, list)):
-        raise check_error(
-            f"{path} must be an object or array; received {type(value).__name__}.",
-            check_id=_ANALYSIS_CHECK_ID,
-            failure_code="expected_object_or_array",
             context={"path": path, **dict(context or {})},
             observed={"actualType": type(value).__name__},
         )
@@ -166,9 +146,6 @@ def _validate_analysis_stream_impl(
 
     def require_sequence(value: Any, path: str) -> Sequence[Any]:
         return _require_sequence(value, path, context=evaluation_context)
-
-    def require_container(value: Any, path: str) -> Mapping[str, Any] | list[Any]:
-        return _require_container(value, path, context=evaluation_context)
 
     def require_target_set(value: Any, path: str, response_index: int) -> set[int]:
         values = require_sequence(value, path)
@@ -410,7 +387,7 @@ def _validate_analysis_stream_impl(
         move_details = require_sequence(
             diagnostics.get("moveDetails"), f"response[{index}].diagnostics.moveDetails"
         )
-        detail_by_move: dict[str, Mapping[str, Any]] = {}
+        detail_entries: list[Mapping[str, Any]] = []
         for detail_index, detail_value in enumerate(move_details):
             detail = require_mapping(
                 detail_value, f"response[{index}].diagnostics.moveDetails[{detail_index}]"
@@ -423,14 +400,7 @@ def _validate_analysis_stream_impl(
                     response_index=index,
                     observed={"detailIndex": detail_index, "actualMoveType": type(move_name).__name__},
                 )
-            if move_name in detail_by_move:
-                fail(
-                    f"{request_id}: diagnostics.moveDetails contains duplicate move {move_name!r}.",
-                    "duplicate_move_detail",
-                    response_index=index,
-                    observed={"move": move_name, "detailIndex": detail_index},
-                )
-            detail_by_move[move_name] = detail
+            detail_entries.append(detail)
             child_nn = require_mapping(
                 detail.get("childNN"),
                 f"response[{index}].diagnostics.moveDetails[{detail_index}].childNN",
@@ -466,7 +436,7 @@ def _validate_analysis_stream_impl(
                 response_index=index,
                 observed={"moveInfoCount": 0},
             )
-        move_info_by_move: dict[str, Mapping[str, Any]] = {}
+        move_info_entries: list[Mapping[str, Any]] = []
         for move_index, move in enumerate(move_infos):
             move_info = require_mapping(move, f"moveInfos[{move_index}]")
             for field in ("move", "visits", "edgeVisits", "order", "playSelectionValue"):
@@ -510,30 +480,32 @@ def _validate_analysis_stream_impl(
                     response_index=index,
                     observed={"moveIndex": move_index, "actualType": type(move_name).__name__},
                 )
-            if move_name in move_info_by_move:
-                fail(
-                    f"{request_id}: moveInfos contains duplicate move {move_name!r}.",
-                    "duplicate_move_info",
-                    response_index=index,
-                    observed={"move": move_name, "moveIndex": move_index},
-                )
-            move_info_by_move[move_name] = move_info
+            move_info_entries.append(move_info)
 
-        if set(detail_by_move) != set(move_info_by_move):
+        if len(detail_entries) != len(move_info_entries):
             fail(
-                f"{request_id}: diagnostics.moveDetails move set does not match moveInfos.",
-                "move_detail_move_set_mismatch",
+                f"{request_id}: diagnostics.moveDetails count does not match moveInfos.",
+                "move_detail_count_mismatch",
                 response_index=index,
                 observed={
-                    "moveInfoCount": len(move_info_by_move),
-                    "moveDetailCount": len(detail_by_move),
-                    "moveInfosOnly": ",".join(sorted(set(move_info_by_move) - set(detail_by_move))[:32]),
-                    "moveDetailsOnly": ",".join(sorted(set(detail_by_move) - set(move_info_by_move))[:32]),
+                    "moveInfoCount": len(move_info_entries),
+                    "moveDetailCount": len(detail_entries),
                 },
             )
-        for move_name, detail in detail_by_move.items():
+        for detail_index, (detail, move_info) in enumerate(zip(detail_entries, move_info_entries)):
+            if detail["move"] != move_info["move"]:
+                fail(
+                    f"{request_id}: moveDetails[{detail_index}].move does not match moveInfos[{detail_index}].move.",
+                    "move_detail_order_mismatch",
+                    response_index=index,
+                    observed={
+                        "detailMove": detail["move"],
+                        "moveInfoMove": move_info["move"],
+                        "detailIndex": detail_index,
+                    },
+                )
             selected_value = detail["selection"].get("playSelectionValue")
-            ordinary_value = move_info_by_move[move_name]["playSelectionValue"]
+            ordinary_value = move_info["playSelectionValue"]
             if (isinstance(selected_value, bool) or not isinstance(selected_value, (int, float))
                     or abs(float(selected_value) - float(ordinary_value)) > 1e-8):
                 fail(
@@ -541,7 +513,7 @@ def _validate_analysis_stream_impl(
                     "selection_value_disagreement",
                     response_index=index,
                     observed={
-                        "move": move_name,
+                        "move": detail["move"],
                         "selectionPlaySelectionValue": selected_value,
                         "moveInfoPlaySelectionValue": ordinary_value,
                     },

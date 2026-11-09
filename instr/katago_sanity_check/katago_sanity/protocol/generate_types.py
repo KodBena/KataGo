@@ -18,6 +18,8 @@ def _type_expr(spec: dict[str, Any]) -> str:
         return spec["$ref"].rsplit("/", 1)[-1]
     if "const" in spec:
         return f"Literal[{spec['const']!r}]"
+    if "allOf" in spec:
+        return " | ".join(f"({_type_expr(item)})" for item in spec["allOf"])
     if "enum" in spec:
         values = ", ".join(repr(value) for value in spec["enum"])
         return f"Literal[{values}]"
@@ -48,7 +50,23 @@ def render_types(schema: dict[str, Any]) -> str:
         "from typing import Any, Literal, NotRequired, Required, TypedDict", "",
     ]
     for name, definition in schema["$defs"].items():
-        if definition.get("type") == "object" and "properties" in definition:
+        if "allOf" in definition:
+            base_ref = next((item.get("$ref") for item in definition["allOf"] if "$ref" in item), None)
+            extension = next((item for item in definition["allOf"] if item.get("type") == "object"), {})
+            if base_ref is None:
+                raise ValueError(f"{name}: allOf TypedDict must extend a $ref")
+            base_name = base_ref.rsplit("/", 1)[-1]
+            base_definition = schema["$defs"][base_name]
+            lines.append(f"class {name}({base_name}, total=False):")
+            required = set(extension.get("required", []))
+            if not required:
+                lines.append("    pass")
+            else:
+                for field in sorted(required):
+                    spec = base_definition["properties"][field]
+                    lines.append(f"    {field}: Required[{_type_expr(spec)}]")
+            lines.append("")
+        elif definition.get("type") == "object" and "properties" in definition:
             lines.append(f"class {name}(TypedDict, total=False):")
             required = set(definition.get("required", []))
             if not definition["properties"]:
