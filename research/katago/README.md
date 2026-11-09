@@ -1,6 +1,6 @@
 # KataGo research workspace
 
-A read-only, first-step integration check for the new analysis-engine diagnostics. It tests both configured models against randomly sampled LengYue SGFs, using ordinary analysis requests through the existing WebSocket shim.
+A research workspace for investigating KataGo search behavior and diagnostics. It brings together reusable Python components, executable protocol contracts, the first live integration checker, and retained experimental evidence. The sanity check is one tool in the workspace; the package is intended to be reused by later experiment drivers.
 
 ## Workspace layout
 
@@ -43,7 +43,7 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 python -m katago_research.protocol.generate_types
 
-export RESEARCH_DATABASE_URL='postgresql+psycopg://bork@192.168.122.1/omegago'
+export RESEARCH_DATABASE_URL='postgresql+psycopg://USER@HOST/DATABASE'
 python sanity_check.py --ws-url ws://HOST:PORT --samples 1 --max-visits 1200
 ```
 
@@ -75,9 +75,9 @@ python sanity_check.py \
 
 ## Verification boundary
 
-Run tests and the command from this project directory (for example, `cd research/katago`).
+The user completed a live PostgreSQL + WebSocket run on 2026-11-09. Both configured models passed the v1 response contract for one sampled position; each produced two partial reports, reached 1,211 root visits, and triggered the 500 and 1,000 visit targets. The retained witness is `cauldron/sanity_check/protocol-live-2026-11-09.jsonl`. This verifies one end-to-end protocol-conformance case, not the prevalence of any search anomaly.
 
-Offline tests cover protocol validators, request construction, coordinate conversion, the `sgfmill` integer board-size API shape, and the ADR-0022 evidence contract with focused test doubles. A live database + WebSocket run is still required to verify the installed dependency versions and the actual KataGo response schema.
+The user reported the offline suite passing before this directory/package consolidation. Re-run `pytest -q` and `python sanity_check.py --help` from this project directory after the move; this remote reorganization has not itself been executed in a local checkout.
 
 ## Failure evidence (ADR-0022)
 
