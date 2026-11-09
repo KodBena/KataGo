@@ -12,6 +12,7 @@
 #include "../command/analysiscacheactions.h"
 #include "../command/analysiscachelifecycle.h"
 #include "../command/analysismodels.h"
+#include "../command/analysisdiagnostics.h"
 #include "../core/test.h"
 #include "../main.h"
 
@@ -59,6 +60,7 @@ struct AnalyzeRequest {
   bool includePolicy;
   bool includePVVisits;
   bool includeNoResultValue;
+  AnalysisDiagnosticsOptions diagnostics;
 
   bool reportDuringSearch;
   double reportDuringSearchEvery;
@@ -459,6 +461,7 @@ int MainCmds::analysis(const vector<string>& args) {
     "includePolicy",
     "includePVVisits",
     "includeNoResultValue",
+    "includeDiagnostics",
     "reportDuringSearchEvery",
     "firstReportDuringSearchAfter",
     "priority",
@@ -805,6 +808,10 @@ int MainCmds::analysis(const vector<string>& args) {
           reportErrorForId(rbase.id, "cacheContext", "The \"cacheContext\" field attributes a query's new cache entries and is not supported on an action query; the cache actions name the context they act on in their own \"context\" field");
           continue;
         }
+        if(input.find("includeDiagnostics") != input.end()) {
+          reportErrorForId(rbase.id, "includeDiagnostics", "Supported only on analysis queries, not action requests");
+          continue;
+        }
         if(action == "query_version") {
           input["version"] = Version::getKataGoVersion();
           input["git_hash"] = Version::getGitRevision();
@@ -1070,6 +1077,7 @@ int MainCmds::analysis(const vector<string>& args) {
       rbase.includePolicy = false;
       rbase.includePVVisits = false;
       rbase.includeNoResultValue = false;
+      rbase.diagnostics = AnalysisDiagnosticsOptions();
       rbase.reportDuringSearch = false;
       rbase.reportDuringSearchEvery = 1e30;
       rbase.firstReportDuringSearchAfter = 1e30;
@@ -1184,6 +1192,15 @@ int MainCmds::analysis(const vector<string>& args) {
           return false;
         }
       };
+
+      if(input.find("includeDiagnostics") != input.end()) {
+        const std::optional<AnalysisDiagnosticsOptionsError> error =
+          parseAnalysisDiagnosticsOptions(input["includeDiagnostics"], rbase.diagnostics);
+        if(error.has_value()) {
+          reportErrorForId(rbase.id, error->field, error->message);
+          continue;
+        }
+      }
 
       auto parsePlayer = [&rbase,&reportErrorForId](const json& dict, const char* field, Player& buf) {
         buf = C_EMPTY;
@@ -1706,6 +1723,7 @@ int MainCmds::analysis(const vector<string>& args) {
           newRequest->includePolicy = rbase.includePolicy;
           newRequest->includePVVisits = rbase.includePVVisits;
           newRequest->includeNoResultValue = rbase.includeNoResultValue;
+          newRequest->diagnostics = rbase.diagnostics;
           newRequest->reportDuringSearch = rbase.reportDuringSearch;
           newRequest->reportDuringSearchEvery = rbase.reportDuringSearchEvery;
           newRequest->firstReportDuringSearchAfter = rbase.firstReportDuringSearchAfter;

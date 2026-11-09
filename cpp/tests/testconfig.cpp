@@ -6,6 +6,7 @@
 #include "../core/test.h"
 #include "../command/commandline.h"
 #include "../search/searchparams.h"
+#include "../command/analysisdiagnostics.h"
 
 #include "../distributed/client.h"
 
@@ -13,6 +14,70 @@ using namespace std;
 using namespace TestCommon;
 
 using json = nlohmann::json;
+
+void Tests::runAnalysisDiagnosticsRequestParsingTests() {
+  AnalysisDiagnosticsOptions options;
+
+  // The enabled form requires an explicit schema version and level. Detail switches default on.
+  json valid = {
+    {"version", 1},
+    {"level", "rootMoves"}
+  };
+  std::optional<AnalysisDiagnosticsOptionsError> error =
+    parseAnalysisDiagnosticsOptions(valid, options);
+  testAssert(!error.has_value());
+  testAssert(options.enabled);
+  testAssert(options.level == AnalysisDiagnosticsOptions::Level::ROOT_MOVES);
+  testAssert(options.includePolicyHeads);
+  testAssert(options.includeChildNNValues);
+  testAssert(options.includeSelectionBreakdown);
+
+  // Each detail switch is independently configurable.
+  valid["level"] = "root";
+  valid["includePolicyHeads"] = false;
+  valid["includeChildNNValues"] = true;
+  valid["includeSelectionBreakdown"] = false;
+  error = parseAnalysisDiagnosticsOptions(valid, options);
+  testAssert(!error.has_value());
+  testAssert(options.enabled);
+  testAssert(options.level == AnalysisDiagnosticsOptions::Level::ROOT);
+  testAssert(!options.includePolicyHeads);
+  testAssert(options.includeChildNNValues);
+  testAssert(!options.includeSelectionBreakdown);
+
+  // Explicit false disables diagnostics and resets every previous option value.
+  error = parseAnalysisDiagnosticsOptions(false, options);
+  testAssert(!error.has_value());
+  testAssert(!options.enabled);
+  testAssert(options.level == AnalysisDiagnosticsOptions::Level::ROOT_MOVES);
+  testAssert(options.includePolicyHeads);
+  testAssert(options.includeChildNNValues);
+  testAssert(options.includeSelectionBreakdown);
+
+  auto expectError = [](const json& value, const string& expectedField) {
+    AnalysisDiagnosticsOptions parsed;
+    parsed.enabled = true;
+    const std::optional<AnalysisDiagnosticsOptionsError> parseError =
+      parseAnalysisDiagnosticsOptions(value, parsed);
+    testAssert(parseError.has_value());
+    testAssert(parseError->field == expectedField);
+    testAssert(!parsed.enabled);
+  };
+
+  expectError(true, "includeDiagnostics");
+  expectError(nullptr, "includeDiagnostics");
+  expectError(json::array(), "includeDiagnostics");
+  expectError(json::object(), "includeDiagnostics.version");
+  expectError({{"version", "1"}, {"level", "root"}}, "includeDiagnostics.version");
+  expectError({{"version", 2}, {"level", "root"}}, "includeDiagnostics.version");
+  expectError({{"version", 1}}, "includeDiagnostics.level");
+  expectError({{"version", 1}, {"level", 7}}, "includeDiagnostics.level");
+  expectError({{"version", 1}, {"level", "tree"}}, "includeDiagnostics.level");
+  expectError({{"version", 1}, {"level", "root"}, {"includePolicyHeads", 1}}, "includeDiagnostics.includePolicyHeads");
+  expectError({{"version", 1}, {"level", "root"}, {"includeChildNNValues", nullptr}}, "includeDiagnostics.includeChildNNValues");
+  expectError({{"version", 1}, {"level", "root"}, {"includeSelectionBreakdown", "yes"}}, "includeDiagnostics.includeSelectionBreakdown");
+  expectError({{"version", 1}, {"level", "root"}, {"includeAllTreeNodes", true}}, "includeDiagnostics.includeAllTreeNodes");
+}
 
 void Tests::runSearchParamsJsonTests() {
   SearchParams params;
