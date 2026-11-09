@@ -393,6 +393,16 @@ Explanation of fields (including some optional fields not present in the above q
    * `includeMovesOwnership (boolean)`: Optional. If true, report ownership prediction for every individual move too.
    * `includeMovesOwnershipStdev (boolean)`: Optional. If true, report stdev of ownership prediction for every individual move too.
    * `includePolicy (boolean)`: Optional. If true, report neural network raw policy as a result. Will not signficiantly affect performance.
+   * `includeDiagnostics (false or object)`: Optional. If omitted or `false`, no `diagnostics` response field is added. To enable the versioned diagnostics envelope, provide an object with:
+      * `version (integer)`: Required. Must be `1`.
+      * `level (string)`: Required. Must be `root` or `rootMoves`.
+      * `includePolicyHeads (boolean)`: Optional. Defaults to `true`.
+      * `includeChildNNValues (boolean)`: Optional. Defaults to `true`.
+      * `includeSelectionBreakdown (boolean)`: Optional. Defaults to `true`.
+
+     The option is a reporting control, not a search parameter, and does not belong in `overrideSettings`. Invalid types, unsupported versions, missing required fields, unknown levels or option names, and non-boolean detail switches produce a field-specific analysis error. `true` by itself is not a valid enabling value; use the versioned object.
+
+     In the current metadata-envelope implementation, the response contains model identity, perspective, PV length, and effective search parameters. The accepted `level` and detail switches reserve the scope of the later root-move, policy-head, child-NN, and selection diagnostics; those data sections are not emitted yet.
    * `includePVVisits (boolean)`: Optional. If true, report the number of visits for each move in any reported pv.
    * `includeNoResultValue (boolean)`: Optional. If true, report the predicted no-result probability for each move.
    * `avoidMoves (list of dicts)`: Optional. Prohibit the search from exploring the specified moves for the specified player, until a certain number of ply deep in the search. Each dict must contain these fields:
@@ -413,10 +423,15 @@ Explanation of fields (including some optional fields not present in the above q
            * `preaz_{BR}_{WR}` or `rank_{BR}_{WR}`: Same, but predict how black with the rank BR and white with the rank WR would play against each other, *knowing* that the other player is stronger/weaker than them. Warning: for rank differences > 9 ranks, or drastically mis-matched to the handicap used in the game, this may be out of distribution due to lack of training data and the model might not behave well! Experiment with care.
            * `proyear_1800` through `proyear_2023`: Imitate pro and strong insei moves based on historical game records from the specified year and surrounding years.
            * See also section below, "Human SL Analysis Guide" for various other parameters that are interesting to set in conjunction with this.
-   * `reportDuringSearchEvery (float)`: Optional. Specify a number of seconds such that while this position is being searched, KataGo will report the partial analysis every that many seconds.
+   * `reportDuringSearchEvery (float)`: Optional. Specify a number of seconds such that while this position is being searched, KataGo will report the partial analysis every that many seconds. This is a legacy time-based reporting control; it is not a visit-count sampling contract.
+   * `firstReportDuringSearchAfter (float)`: Optional. Specify the requested delay before the first partial report. This is also time-based.
    * `priority (int)`: Optional. Analysis threads will prefer handling queries with the highest priority unless already started on another task, breaking ties in favor of earlier queries. If not specified, defaults to 0.
    * `priorities (list of integers)`: Optional. When using analyzeTurns, you can use this instead of `priority` if you want a different priority per turn. Must be of same length as `analyzeTurns`, `priorities[0]` is the priority for `analyzeTurns[0]`, `priorities[1]` is the priority for `analyzeTurns[1]`, etc.
 
+
+#### MCTS research reporting note
+
+For the MCTS research workflow, do not send `reportDuringSearchEvery` or `firstReportDuringSearchAfter`. These options are based on elapsed time, not root-visit targets, and must not be used to define research snapshots. `reportAtVisits` is the intended visit-target request option, but it is not implemented in this checkpoint. Until visit-triggered reporting is implemented, a research request should omit both time-based fields and use its final analysis response. The diagnostics envelope described below is also attached to any ordinary partial report produced by the existing engine reporting mechanism, but that does not make such a report a valid visit-target sample.
 
 ### Responses
 
@@ -521,6 +536,42 @@ See formatted response.
 }
 ```
 </details>
+
+#### Opt-in `diagnostics` response object
+
+When `includeDiagnostics` is enabled, the ordinary analysis response gains an additive `diagnostics` object. The same envelope is included on successful partial and final analysis reports. If a request terminates with `noResults`, the metadata-only envelope is included there as well; that response does not claim that a search result was produced.
+
+The current schema is:
+
+```json
+{
+  "diagnostics": {
+    "schemaVersion": 1,
+    "model": {
+      "internalName": "model-name-from-query_models"
+    },
+    "perspective": {
+      "requested": "sideToMove",
+      "resolvedPlayer": "BLACK"
+    },
+    "analysisPVLen": 15,
+    "searchParams": {}
+  }
+}
+```
+
+Fields:
+
+   * `schemaVersion (integer)`: Diagnostics payload schema version. The current version is `1`.
+   * `model.internalName (string)`: Exact `internalName` of the searchable model resolved for this request, matching the namespace reported by `query_models`. This identifies the model that actually produced the analysis; it is not merely an echo of unvalidated request text.
+   * `perspective.requested (string)`: Effective analysis perspective convention: `sideToMove`, `white`, or `black`.
+   * `perspective.resolvedPlayer (string)`: Concrete root player, `WHITE` or `BLACK`, for the analyzed position. With `requested: "sideToMove"`, this is the player to move at that particular `analyzeTurns` position. With `white` or `black`, it is the corresponding fixed perspective.
+   * `analysisPVLen (integer)`: Effective PV length for this analysis request. It is reported separately because it is an analysis-engine option, not a `SearchParams` member.
+   * `searchParams (object)`: Complete effective `SearchParams` snapshot for this request, using the same names and serialization as `query_search_params`. It reflects the per-query configuration after `overrideSettings` and direct per-query parameter controls have been applied. It is therefore the authoritative settings snapshot for this analysis, whereas `query_search_params` reports startup-loaded defaults.
+
+The existing `moveInfos` and `rootInfo` values continue to use the analysis perspective configured by `reportAnalysisWinratesAs`. The `diagnostics.perspective` object makes that convention explicit and resolves `sideToMove` to the concrete player at the analyzed root. It does not change or reinterpret existing analysis values.
+
+This checkpoint emits only the metadata fields shown above. The parsed `level` and detail switches do not yet cause policy-head arrays, child NN values, root-move details, or selection decomposition to appear; those are separate implementation checkpoints. Existing response fields are unchanged, and consumers should continue to tolerate additive top-level fields.
 
 
 **All values will be from the perspective of `reportAnalysisWinratesAs` as specified in the analysis config file.**
