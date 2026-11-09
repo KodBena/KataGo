@@ -114,3 +114,15 @@
 **Fix:** removed those obsolete facade imports. Kept the still-existing `_require_mapping` and `_require_sequence` helper re-exports, and retained the still-authoritative `EXPECTED_MODELS`, `RESEARCH_PARAM_FIELDS`, and `VISIT_TARGETS` settings imports.
 
 **Verification:** statically checked the facade against the current `analysis.py` and `settings.py` definitions. A fresh `python -m pytest -q` run is still required; this commit resolves the reported collection-time `ImportError`, but does not claim the full suite passes.
+
+---
+
+## Follow-up fix — schema-first evidence and unexpected accessor test
+
+**Trigger:** the user's first post-facade-fix test run collected successfully and passed 41 tests, with two regression tests failing because their old assumptions no longer matched the schema-first pipeline.
+
+**Fix:** a malformed `pendingTargets[0]` value is now expected to fail at `katago.analysis.response_schema`, before semantic visit-target accounting. The schema-failure projection was strengthened to preserve bounded checkpoint facts: checkpoint keys/state, pending-target list state/count, and up to three indexed type summaries (object summaries contain only key counts, never payload values). The test now asserts the schema path ends at `pendingTargets/0` and the concrete counterexample is retained.
+
+The unexpected-accessor test now uses a schema-valid successful response wrapped in the accessor that raises on `get("isDuringSearch")`. This ensures the failure occurs in the downstream semantic validator and exercises the intended `validator_unexpected_exception` evidence path, rather than being pre-empted by missing required fields in the schema.
+
+**Verification:** the changes are aligned with the observed two failures; a fresh local `python -m pytest -q` run is needed to confirm the suite is green. No production schema constraints were weakened.

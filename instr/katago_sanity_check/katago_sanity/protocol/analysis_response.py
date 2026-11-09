@@ -49,6 +49,21 @@ def _response_shape_projection(value: object) -> dict[str, object]:
     perspective = diagnostics.get("perspective") if isinstance(diagnostics, Mapping) else None
     policy = diagnostics.get("policy") if isinstance(diagnostics, Mapping) else None
     move_details = diagnostics.get("moveDetails") if isinstance(diagnostics, Mapping) else None
+    checkpoint = (
+        diagnostics.get("visitCheckpoint") if isinstance(diagnostics, Mapping) else None
+    )
+    pending_targets = (
+        checkpoint.get("pendingTargets") if isinstance(checkpoint, Mapping) else None
+    )
+    pending_examples: list[str] = []
+    if isinstance(pending_targets, list):
+        for index, target in enumerate(pending_targets[:3]):
+            if isinstance(target, Mapping):
+                pending_examples.append(f"{index}:object(keys={len(target)})")
+            elif target is None:
+                pending_examples.append(f"{index}:null")
+            else:
+                pending_examples.append(f"{index}:{type(target).__name__}")
     samples: list[str] = []
     if isinstance(move_details, list):
         for item in move_details[:3]:
@@ -81,6 +96,11 @@ def _response_shape_projection(value: object) -> dict[str, object]:
         "moveDetailsState": _state(diagnostics, "moveDetails"),
         "moveDetailsCount": len(move_details) if isinstance(move_details, list) else -1,
         "moveDetailSamples": " | ".join(samples)[:1200],
+        "visitCheckpointState": _state(diagnostics, "visitCheckpoint"),
+        "visitCheckpointKeys": _keys(checkpoint),
+        "pendingTargetsState": _state(checkpoint, "pendingTargets"),
+        "pendingTargetsCount": len(pending_targets) if isinstance(pending_targets, list) else -1,
+        "pendingTargetExamples": " | ".join(pending_examples),
         "noResultsState": _state(value, "noResults"),
     }
 

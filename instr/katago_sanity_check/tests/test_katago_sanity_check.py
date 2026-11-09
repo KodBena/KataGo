@@ -558,15 +558,18 @@ def test_malformed_visit_checkpoint_is_unevaluable_with_stream_context() -> None
         )
 
     evidence = caught.value.evidence.to_dict()
-    assert evidence["checkId"] == "katago.analysis.response_contract"
-    assert evidence["failureCode"] == "malformed_visit_target_value"
+    # The executable wire schema now rejects this before semantic target accounting.
+    assert evidence["checkId"] == "katago.analysis.response_schema"
+    assert evidence["failureCode"] == "response_schema_unmatched"
     assert evidence["outcome"] == "unevaluable"
     assert evidence["context"]["requestId"] == "test-analysis"
     assert evidence["context"]["positionId"] == 17
-    assert evidence["context"]["fieldPath"].endswith("pendingTargets")
-    assert evidence["context"]["targetIndex"] == 0
-    assert evidence["observed"]["actualType"] == "dict"
-    assert evidence["observed"]["actualValue"] == "<dict with 1 keys>"
+    assert evidence["context"]["schemaPath"].endswith("pendingTargets/0")
+    assert evidence["context"]["schemaKeyword"] == "type"
+    facts = evidence["examples"][0]["facts"]
+    assert facts["pendingTargetsState"] == "list"
+    assert facts["pendingTargetsCount"] == 1
+    assert facts["pendingTargetExamples"] == "0:object(keys=1)"
 
 
 def test_evidence_text_is_bounded_and_credentials_are_redacted() -> None:
@@ -1101,9 +1104,12 @@ def test_unexpected_validator_exception_still_has_request_and_position_evidence(
                 raise RuntimeError("response adapter accessor failed")
             return super().get(key, default)
 
+    valid_response = _response(
+        during=False, visits=1042, triggered=[500, 1000], pending=[], unreached=[]
+    )
     with pytest.raises(SanityCheckError) as caught:
         validate_analysis_stream(
-            [BrokenResponse({"id": "test-analysis"})],
+            [BrokenResponse(valid_response)],
             request_id="test-analysis",
             model_name=NEW,
             position=position,
