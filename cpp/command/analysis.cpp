@@ -68,6 +68,7 @@ struct AnalyzeRequest {
   bool reportDuringSearch;
   double reportDuringSearchEvery;
   double firstReportDuringSearchAfter;
+  AnalysisVisitTargetProgress visitTargetProgress;
 
   vector<int> avoidMoveUntilByLocBlack;
   vector<int> avoidMoveUntilByLocWhite;
@@ -82,6 +83,17 @@ struct AnalyzeRequest {
   static constexpr int STATUS_TERMINATED = -3;
   std::atomic<int> status;
 };
+
+// Consume every visit target reached by this snapshot. Requests are analyzed by one AsyncBot
+// callback worker at a time, and the final renderer runs only after that worker has joined, so
+// this index has a single writer and needs no additional synchronization.
+static vector<int64_t> consumeReachedVisitTargets(AnalyzeRequest* request, int64_t actualRootVisits) {
+  return request->visitTargetProgress.consumeReached(actualRootVisits);
+}
+
+static vector<int64_t> getRemainingVisitTargets(const AnalyzeRequest* request) {
+  return request->visitTargetProgress.remaining();
+}
 
 //The bots one analysis thread owns, one per hosted searchable model.
 //
@@ -140,13 +152,19 @@ class BotsByModel {
       request->modelInternalName, request->perspective, request->nextPla,
       request->analysisPVLen, request->params
     );
+    if(!request->visitTargetProgress.empty()) {
+      ret["diagnostics"]["visitCheckpoint"] = makeAnalysisVisitCheckpoint(
+        std::nullopt, vector<int64_t>(), getRemainingVisitTargets(request), true
+      );
+    }
   }
   return ret.dump();
 }
 
 //Returns nothing if no analysis was reportable due to there being no root node or search results.
 [[nodiscard]] static std::optional<string> renderAnalysis(
-  const AnalyzeRequest* request, const Search* search, bool isDuringSearch, bool preventEncore
+  AnalyzeRequest* request, const Search* search, bool isDuringSearch, bool preventEncore,
+  int64_t* actualRootVisitsRet = nullptr
 ) {
   json ret;
   ret["id"] = request->id;
@@ -173,6 +191,21 @@ class BotsByModel {
 
   if(!success)
     return std::nullopt;
+
+  if(!request->visitTargetProgress.empty()) {
+    // Read the count from the exact rootInfo object being serialized, not from an earlier
+    // callback-side load: search workers may continue visiting while JSON is assembled.
+    const int64_t actualRootVisits = ret["rootInfo"]["visits"].get<int64_t>();
+    vector<int64_t> triggeredTargets = consumeReachedVisitTargets(request,actualRootVisits);
+    ret["diagnostics"]["visitCheckpoint"] = makeAnalysisVisitCheckpoint(
+      actualRootVisits, triggeredTargets, getRemainingVisitTargets(request), !isDuringSearch
+    );
+    if(actualRootVisitsRet != nullptr)
+      *actualRootVisitsRet = actualRootVisits;
+    // A visit callback is only useful when this exact serialized snapshot has crossed a target.
+    if(isDuringSearch && triggeredTargets.empty())
+      return std::nullopt;
+  }
   return ret.dump();
 }
 
@@ -479,6 +512,7 @@ int MainCmds::analysis(const vector<string>& args) {
     "includePVVisits",
     "includeNoResultValue",
     "includeDiagnostics",
+    "reportAtVisits",
     "reportDuringSearchEvery",
     "firstReportDuringSearchAfter",
     "priority",
@@ -622,8 +656,10 @@ int MainCmds::analysis(const vector<string>& args) {
   //during-search report is written, so a count of 1 read after one is exactly truthful. Every
   //FINAL response instead goes through renderAnalysis/renderNoAnalysis at file scope, so the
   //erase can be sequenced before the emit -- see the comment on those.
-  auto reportAnalysis = [&pushToWrite,&preventEncore](const AnalyzeRequest* request, const Search* search, bool isDuringSearch) {
-    std::optional<string> rendered = renderAnalysis(request,search,isDuringSearch,preventEncore);
+  auto reportAnalysis = [&pushToWrite,&preventEncore](
+    AnalyzeRequest* request, const Search* search, bool isDuringSearch, int64_t* actualRootVisitsRet
+  ) {
+    std::optional<string> rendered = renderAnalysis(request,search,isDuringSearch,preventEncore,actualRootVisitsRet);
     if(rendered.has_value())
       pushToWrite(new string(std::move(rendered.value())));
     return rendered.has_value();
@@ -686,10 +722,24 @@ int MainCmds::analysis(const vector<string>& args) {
           }
         };
 
-        if(request->reportDuringSearch) {
+        if(!request->visitTargetProgress.empty()) {
+          std::function<int64_t(const Search* search)> callback = [&request,&reportAnalysis](const Search* search) -> int64_t {
+            if(request->status.load(std::memory_order_acquire) == AnalyzeRequest::STATUS_TERMINATED)
+              return -1;
+
+            int64_t serializedRootVisits = -1;
+            const bool isDuringSearch = true;
+            reportAnalysis(request,search,isDuringSearch,&serializedRootVisits);
+            return serializedRootVisits;
+          };
+          bot->genMoveSynchronousAnalyzeAtVisits(
+            pla, TimeControls(), searchFactor, request->visitTargetProgress.targets(), callback, onSearchBegun
+          );
+        }
+        else if(request->reportDuringSearch) {
           std::function<void(const Search* search)> callback = [&request,&reportAnalysis](const Search* search) {
             const bool isDuringSearch = true;
-            reportAnalysis(request,search,isDuringSearch);
+            reportAnalysis(request,search,isDuringSearch,nullptr);
           };
           bot->genMoveSynchronousAnalyze(
             pla, TimeControls(), searchFactor,
@@ -830,6 +880,10 @@ int MainCmds::analysis(const vector<string>& args) {
         }
         if(input.find("includeDiagnostics") != input.end()) {
           reportErrorForId(rbase.id, "includeDiagnostics", "Supported only on analysis queries, not action requests");
+          continue;
+        }
+        if(input.find("reportAtVisits") != input.end()) {
+          reportErrorForId(rbase.id, "reportAtVisits", "Supported only on analysis queries, not action requests");
           continue;
         }
         if(action == "query_version") {
@@ -1101,6 +1155,7 @@ int MainCmds::analysis(const vector<string>& args) {
       rbase.reportDuringSearch = false;
       rbase.reportDuringSearchEvery = 1e30;
       rbase.firstReportDuringSearchAfter = 1e30;
+      rbase.visitTargetProgress.reset(vector<int64_t>());
       rbase.priority = 0;
       rbase.avoidMoveUntilByLocBlack.clear();
       rbase.avoidMoveUntilByLocWhite.clear();
@@ -1220,6 +1275,21 @@ int MainCmds::analysis(const vector<string>& args) {
           reportErrorForId(rbase.id, error->field, error->message);
           continue;
         }
+      }
+
+      if(input.find("reportAtVisits") != input.end()) {
+        if(!rbase.diagnostics.enabled) {
+          reportErrorForId(rbase.id, "reportAtVisits", "Requires an enabled includeDiagnostics object");
+          continue;
+        }
+        vector<int64_t> targets;
+        const std::optional<AnalysisDiagnosticsOptionsError> error =
+          parseReportAtVisits(input["reportAtVisits"], targets);
+        if(error.has_value()) {
+          reportErrorForId(rbase.id, error->field, error->message);
+          continue;
+        }
+        rbase.visitTargetProgress.reset(std::move(targets));
       }
 
       auto parsePlayer = [&rbase,&reportErrorForId](const json& dict, const char* field, Player& buf) {
@@ -1588,6 +1658,17 @@ int MainCmds::analysis(const vector<string>& args) {
           continue;
         rbase.reportDuringSearch = true;
       }
+      if(rbase.diagnostics.enabled) {
+        if(input.find("reportDuringSearchEvery") != input.end()) {
+          reportErrorForId(rbase.id, "reportDuringSearchEvery", "Time-based partial reporting is not supported for diagnostics requests; use reportAtVisits");
+          continue;
+        }
+        if(input.find("firstReportDuringSearchAfter") != input.end()) {
+          reportErrorForId(rbase.id, "firstReportDuringSearchAfter", "Time-based partial reporting is not supported for diagnostics requests; use reportAtVisits");
+          continue;
+        }
+      }
+
       if(input.find("priority") != input.end()) {
         if(input.find("priorities") != input.end()) {
           reportErrorForId(rbase.id, "priority", "Cannot specify both priority and priorities");
@@ -1748,6 +1829,7 @@ int MainCmds::analysis(const vector<string>& args) {
           newRequest->reportDuringSearch = rbase.reportDuringSearch;
           newRequest->reportDuringSearchEvery = rbase.reportDuringSearchEvery;
           newRequest->firstReportDuringSearchAfter = rbase.firstReportDuringSearchAfter;
+          newRequest->visitTargetProgress.reset(rbase.visitTargetProgress.targets());
           newRequest->priority = priority;
           newRequest->avoidMoveUntilByLocBlack = rbase.avoidMoveUntilByLocBlack;
           newRequest->avoidMoveUntilByLocWhite = rbase.avoidMoveUntilByLocWhite;

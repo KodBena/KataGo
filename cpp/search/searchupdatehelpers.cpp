@@ -41,6 +41,7 @@ void Search::addLeafValue(
   double utilitySq = utility * utility;
   double weightSq = weight * weight;
 
+  int64_t visitsAfterUpdate = -1;
   if(assumeNoExistingWeight) {
     while(node.statsLock.test_and_set(std::memory_order_acquire));
     node.stats.winLossValueAvg.store(winLossValue,std::memory_order_release);
@@ -53,6 +54,7 @@ void Search::addLeafValue(
     node.stats.weightSqSum.store(weightSq,std::memory_order_release);
     node.stats.weightSum.store(weight,std::memory_order_release);
     int64_t oldVisits = node.stats.visits.fetch_add(1,std::memory_order_release);
+    visitsAfterUpdate = oldVisits + 1;
     node.statsLock.clear(std::memory_order_release);
     // This should only be possible in the extremely rare case that we transpose to a terminal node from a non-terminal node probably due to
     // a hash collision, or that we have a graph history interaction that somehow changes whether a particular path ends the game or not, despite
@@ -76,9 +78,12 @@ void Search::addLeafValue(
     node.stats.utilitySqAvg.store((node.stats.utilitySqAvg.load(std::memory_order_relaxed) * oldWeightSum + utilitySq * weight)/newWeightSum,std::memory_order_release);
     node.stats.weightSqSum.store(node.stats.weightSqSum.load(std::memory_order_relaxed) + weightSq,std::memory_order_release);
     node.stats.weightSum.store(newWeightSum,std::memory_order_release);
-    node.stats.visits.fetch_add(1,std::memory_order_release);
+    visitsAfterUpdate = node.stats.visits.fetch_add(1,std::memory_order_release) + 1;
     node.statsLock.clear(std::memory_order_release);
   }
+
+  if(&node == rootNode)
+    notifyRootVisitThresholdIfReached(visitsAfterUpdate);
 }
 
 void Search::addCurrentNNOutputAsLeafValue(SearchNode& node, bool assumeNoExistingWeight) {
@@ -358,8 +363,11 @@ void Search::recomputeNodeStats(SearchNode& node, SearchThread& thread, int numV
   node.stats.utilitySqAvg.store(utilitySqAvg,std::memory_order_release);
   node.stats.weightSqSum.store(weightSqSum,std::memory_order_release);
   node.stats.weightSum.store(weightSum,std::memory_order_release);
-  node.stats.visits.fetch_add(numVisitsToAdd,std::memory_order_release);
+  const int64_t oldVisits = node.stats.visits.fetch_add(numVisitsToAdd,std::memory_order_release);
   node.statsLock.clear(std::memory_order_release);
+
+  if(isRoot && numVisitsToAdd > 0)
+    notifyRootVisitThresholdIfReached(oldVisits + numVisitsToAdd);
 }
 
 void Search::adjustEvalsFromCacheHelper(

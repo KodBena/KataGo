@@ -34,6 +34,8 @@ AsyncBot::AsyncBot(
    analyzeCallbackPeriod(-1),
    analyzeFirstCallbackAfter(-1),
    analyzeCallback(),
+   analyzeCallbackVisitTargets(),
+   analyzeVisitCallback(),
    searchBegunCallback()
 {
   search = new Search(params,nnEval,l,randSeed);
@@ -54,6 +56,8 @@ AsyncBot::AsyncBot(
    analyzeCallbackPeriod(-1),
    analyzeFirstCallbackAfter(-1),
    analyzeCallback(),
+   analyzeCallbackVisitTargets(),
+   analyzeVisitCallback(),
    searchBegunCallback()
 {
   search = new Search(params,nnEval,humanEval,l,randSeed);
@@ -211,6 +215,8 @@ void AsyncBot::genMoveAsync(Player movePla, int searchId, const TimeControls& tc
   analyzeCallbackPeriod = -1;
   analyzeFirstCallbackAfter = -1;
   analyzeCallback = nullptr;
+  analyzeCallbackVisitTargets.clear();
+  analyzeVisitCallback = nullptr;
   searchBegunCallback = onSearchBegun;
   lock.unlock();
   threadWaitingToSearch.notify_all();
@@ -257,6 +263,8 @@ void AsyncBot::ponder(double sf) {
   analyzeCallbackPeriod = -1;
   analyzeFirstCallbackAfter = -1;
   analyzeCallback = nullptr;
+  analyzeCallbackVisitTargets.clear();
+  analyzeVisitCallback = nullptr;
   searchBegunCallback = nullptr;
   lock.unlock();
   threadWaitingToSearch.notify_all();
@@ -287,6 +295,8 @@ void AsyncBot::analyzeAsync(
   analyzeCallbackPeriod = callbackPeriod;
   analyzeFirstCallbackAfter = firstCallbackAfter;
   analyzeCallback = callback;
+  analyzeCallbackVisitTargets.clear();
+  analyzeVisitCallback = nullptr;
   searchBegunCallback = nullptr;
   lock.unlock();
   threadWaitingToSearch.notify_all();
@@ -335,6 +345,8 @@ void AsyncBot::genMoveAsyncAnalyze(
   analyzeCallbackPeriod = callbackPeriod;
   analyzeFirstCallbackAfter = firstCallbackAfter;
   analyzeCallback = callback;
+  analyzeCallbackVisitTargets.clear();
+  analyzeVisitCallback = nullptr;
   searchBegunCallback = onSearchBegun;
   lock.unlock();
   threadWaitingToSearch.notify_all();
@@ -368,6 +380,55 @@ Loc AsyncBot::genMoveSynchronousAnalyze(
   };
   genMoveAsyncAnalyze(movePla,0,tc,sf,onMove,callbackPeriod,firstCallbackAfter,callback,onSearchBegun);
   waitForSearchToEnd();
+  return moveLoc;
+}
+
+Loc AsyncBot::genMoveSynchronousAnalyzeAtVisits(
+  Player movePla,
+  const TimeControls& tc,
+  double sf,
+  const vector<int64_t>& visitTargets,
+  const function<int64_t(const Search* search)>& callback,
+  const function<void()>& onSearchBegun
+) {
+  testAssert(!visitTargets.empty());
+  testAssert(static_cast<bool>(callback));
+
+  Loc moveLoc = Board::NULL_LOC;
+  function<void(Loc,int,Search*)> onMove = [&moveLoc](Loc loc, int searchId, Search* s) noexcept {
+    testAssert(searchId == 0);
+    (void)s;
+    moveLoc = loc;
+  };
+
+  unique_lock<mutex> lock(controlMutex);
+  stopAndWaitAlreadyLocked(lock);
+  testAssert(!isRunning);
+  if(isKilled)
+    return moveLoc;
+
+  if(movePla != search->rootPla)
+    search->setPlayerAndClearHistory(movePla);
+
+  queuedSearchId = 0;
+  queuedOnMove = onMove;
+  isRunning = true;
+  isPondering = false;
+  shouldStopNow = false;
+  timeControls = tc;
+  searchFactor = sf;
+  analyzeCallbackPeriod = -1;
+  analyzeFirstCallbackAfter = -1;
+  analyzeCallback = nullptr;
+  analyzeCallbackVisitTargets = visitTargets;
+  analyzeVisitCallback = callback;
+  searchBegunCallback = onSearchBegun;
+  search->setRootVisitNotificationThreshold(visitTargets.front());
+  lock.unlock();
+  threadWaitingToSearch.notify_all();
+
+  waitForSearchToEnd();
+  search->setRootVisitNotificationThreshold(-1);
   return moveLoc;
 }
 
@@ -421,6 +482,8 @@ void AsyncBot::internalSearchThreadLoop() {
     double firstCallbackAfter = analyzeFirstCallbackAfter;
     //Make local copies just in case, to simplify thread reasoning for the member fields
     std::function<void(const Search*)> analyzeCallbackLocal = analyzeCallback;
+    const vector<int64_t> analyzeCallbackVisitTargetsLocal = analyzeCallbackVisitTargets;
+    std::function<int64_t(const Search*)> analyzeVisitCallbackLocal = analyzeVisitCallback;
     std::function<void()> searchBegunCallbackLocal = searchBegunCallback;
     lock.unlock();
 
@@ -434,7 +497,9 @@ void AsyncBot::internalSearchThreadLoop() {
     }
 
     //Handle search begun and analysis callback loops
-    const bool usingCallbackLoop = (firstCallbackAfter >= 0 || callbackPeriod >= 0) && analyzeCallbackLocal;
+    const bool usingVisitCallbackLoop = !analyzeCallbackVisitTargetsLocal.empty() && static_cast<bool>(analyzeVisitCallbackLocal);
+    const bool usingCallbackLoop = usingVisitCallbackLoop ||
+      ((firstCallbackAfter >= 0 || callbackPeriod >= 0) && static_cast<bool>(analyzeCallbackLocal));
 
     bool isSearchBegun = false;
     condition_variable callbackLoopWaitingForSearchBegun;
@@ -450,12 +515,44 @@ void AsyncBot::internalSearchThreadLoop() {
 
     condition_variable callbackLoopWaiting;
     atomic<bool> callbackLoopShouldStop(false);
-    auto callbackLoop = [this,&isSearchBegun,&callbackLoopWaitingForSearchBegun,callbackPeriod,firstCallbackAfter,&analyzeCallbackLocal,&callbackLoopWaiting,&callbackLoopShouldStop]() {
+    auto callbackLoop = [this,&isSearchBegun,&callbackLoopWaitingForSearchBegun,callbackPeriod,firstCallbackAfter,
+      &analyzeCallbackLocal,&analyzeCallbackVisitTargetsLocal,&analyzeVisitCallbackLocal,
+      &callbackLoopWaiting,&callbackLoopShouldStop]() {
       std::unique_lock<std::mutex> callbackLock(controlMutex);
       while(!isSearchBegun) {
         callbackLoopWaitingForSearchBegun.wait(callbackLock);
         if(callbackLoopShouldStop.load())
           return;
+      }
+
+      if(!analyzeCallbackVisitTargetsLocal.empty() && analyzeVisitCallbackLocal) {
+        size_t nextTargetIdx = 0;
+        while(nextTargetIdx < analyzeCallbackVisitTargetsLocal.size()) {
+          const int64_t nextTarget = analyzeCallbackVisitTargetsLocal[nextTargetIdx];
+          if(search->getRootVisits() < nextTarget) {
+            search->setRootVisitNotificationThreshold(nextTarget);
+            callbackLock.unlock();
+            const bool reachedOrStopped = search->waitForRootVisitThreshold(nextTarget, callbackLoopShouldStop);
+            callbackLock.lock();
+            if(!reachedOrStopped || callbackLoopShouldStop.load())
+              return;
+            continue;
+          }
+
+          // The callback captures the actual count used by its snapshot and consumes every
+          // target at or below that count. Search workers never serialize a response.
+          callbackLock.unlock();
+          const int64_t snapshotRootVisits = analyzeVisitCallbackLocal(search);
+          callbackLock.lock();
+          if(callbackLoopShouldStop.load() || snapshotRootVisits < 0)
+            return;
+
+          while(nextTargetIdx < analyzeCallbackVisitTargetsLocal.size() &&
+                analyzeCallbackVisitTargetsLocal[nextTargetIdx] <= snapshotRootVisits)
+            nextTargetIdx++;
+        }
+        search->setRootVisitNotificationThreshold(-1);
+        return;
       }
 
       double periodToWait = firstCallbackAfter;
@@ -509,8 +606,10 @@ void AsyncBot::internalSearchThreadLoop() {
       callbackLoopShouldStop.store(true);
       callbackLoopWaitingForSearchBegun.notify_all();
       callbackLoopWaiting.notify_all();
+      search->wakeRootVisitWaiters();
       lock.unlock();
       callbackLoopThread.join();
+      search->setRootVisitNotificationThreshold(-1);
     }
 
     lock.lock();

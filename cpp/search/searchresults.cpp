@@ -21,6 +21,55 @@ int64_t Search::getRootVisits() const {
   return n;
 }
 
+void Search::setRootVisitNotificationThreshold(int64_t threshold) {
+  // Use the same mutex as the waiter predicate so a visit update cannot notify in the
+  // gap between the predicate check and condition_variable::wait's atomic unlock-and-sleep.
+  std::lock_guard<std::mutex> lock(rootVisitNotificationMutex);
+  rootVisitNotificationThreshold.store(threshold, std::memory_order_release);
+  if(threshold > 0 && getRootVisits() >= threshold) {
+    // Treat the threshold as a one-shot event. Disarming it here prevents every later
+    // root visit from acquiring the notification mutex while the reporting worker serializes.
+    rootVisitNotificationThreshold.store(0, std::memory_order_release);
+    rootVisitNotificationCv.notify_all();
+  }
+}
+
+bool Search::waitForRootVisitThreshold(
+  int64_t threshold,
+  const std::atomic<bool>& shouldStop
+) const {
+  std::unique_lock<std::mutex> lock(rootVisitNotificationMutex);
+  rootVisitNotificationCv.wait(lock, [this,threshold,&shouldStop]() {
+    return getRootVisits() >= threshold || shouldStop.load(std::memory_order_acquire);
+  });
+  return !shouldStop.load(std::memory_order_acquire);
+}
+
+void Search::wakeRootVisitWaiters() const {
+  std::lock_guard<std::mutex> lock(rootVisitNotificationMutex);
+  rootVisitNotificationCv.notify_all();
+}
+
+void Search::notifyRootVisitThresholdIfReached(int64_t observedRootVisits) const {
+  // Fast path is deliberately lock-free and is taken for every root visit. The caller
+  // passes the count returned by the visit-counter fetch_add, avoiding another load on
+  // the MCTS hot path. Only after a target is crossed do we take the notification mutex.
+  // The second threshold check under that mutex prevents a lost wake between the waiter
+  // predicate and its sleep.
+  int64_t threshold = rootVisitNotificationThreshold.load(std::memory_order_acquire);
+  if(threshold <= 0 || observedRootVisits < threshold)
+    return;
+
+  std::lock_guard<std::mutex> lock(rootVisitNotificationMutex);
+  threshold = rootVisitNotificationThreshold.load(std::memory_order_acquire);
+  if(threshold > 0 && observedRootVisits >= threshold) {
+    // One notification per armed target; AsyncBot arms the next target after serializing
+    // the snapshot. This keeps the hot path lock-free again while serialization proceeds.
+    rootVisitNotificationThreshold.store(0, std::memory_order_release);
+    rootVisitNotificationCv.notify_all();
+  }
+}
+
 bool Search::getPlaySelectionValues(
   vector<Loc>& locs, vector<double>& playSelectionValues, double scaleMaxToAtLeast
 ) const {

@@ -3,10 +3,13 @@
 #include <algorithm>
 #include <iterator>
 #include <iomanip>
+#include <chrono>
+#include <thread>
 
 #include "../core/fileutils.h"
 #include "../dataio/sgf.h"
 #include "../neuralnet/nninputs.h"
+#include "../command/analysisdiagnostics.h"
 #include "../search/asyncbot.h"
 #include "../search/evalcache.h"
 #include "../search/searchnode.h"
@@ -31,6 +34,76 @@ void Tests::runNNLessSearchTests() {
   const bool logTime = false;
   Logger logger(nullptr, logToStdout, logToStderr, logTime);
   logger.addOStream(cout);
+
+  {
+    cout << "===================================================================" << endl;
+    cout << "Testing event-driven visit-target callbacks" << endl;
+    cout << "===================================================================" << endl;
+
+    NNEvaluator* nnEval = startNNEval(modelFile,logger,"visit-targets",NNPos::MAX_BOARD_LEN,NNPos::MAX_BOARD_LEN,0,true,false,false,true,false);
+    {
+      SearchParams params;
+      params.maxVisits = 50000;
+      params.numThreads = 2;
+      AsyncBot bot(params,nnEval,&logger,"visit-target-callback-test");
+
+      Board board = Board::parseBoard(9,9,R"%%(
+.........
+.........
+.........
+.........
+.........
+.........
+.........
+.........
+.........
+)%%");
+      Player nextPla = P_BLACK;
+      Rules rules = Rules::getTrompTaylorish();
+      BoardHistory hist(board,nextPla,rules,0,BoardHistoryModes(false,false));
+      bot.setPosition(nextPla,board,hist);
+
+      const vector<int64_t> targets = {1,100,1000,10000,100000};
+      AnalysisVisitTargetProgress progress;
+      progress.reset(targets);
+      vector<int64_t> callbackRootVisits;
+      vector<vector<int64_t>> callbackTargets;
+      auto callback = [&progress,&callbackRootVisits,&callbackTargets](const Search* search) -> int64_t {
+        // Model response serialization cost so concurrent search workers can pass multiple
+        // thresholds before the reporting worker observes and records the same snapshot.
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        const int64_t actualRootVisits = search->getRootVisits();
+        vector<int64_t> triggered = progress.consumeReached(actualRootVisits);
+        testAssert(!triggered.empty());
+        callbackRootVisits.push_back(actualRootVisits);
+        callbackTargets.push_back(std::move(triggered));
+        return actualRootVisits;
+      };
+      bot.genMoveSynchronousAnalyzeAtVisits(
+        nextPla,TimeControls(),1.0,targets,callback,nullptr
+      );
+
+      const int64_t finalRootVisits = bot.getSearch()->getRootVisits();
+      const vector<int64_t> finalTriggered = progress.consumeReached(finalRootVisits);
+      testAssert(!callbackRootVisits.empty());
+      vector<int64_t> allTriggered;
+      for(size_t i = 0; i < callbackTargets.size(); i++) {
+        testAssert(callbackRootVisits[i] > 0);
+        if(i > 0)
+          testAssert(callbackRootVisits[i] > callbackRootVisits[i-1]);
+        for(int64_t target : callbackTargets[i]) {
+          testAssert(target <= callbackRootVisits[i]);
+          allTriggered.push_back(target);
+        }
+      }
+      allTriggered.insert(allTriggered.end(),finalTriggered.begin(),finalTriggered.end());
+      testAssert(allTriggered == vector<int64_t>({1,100,1000,10000}));
+      testAssert(progress.remaining() == vector<int64_t>({100000}));
+      testAssert(finalRootVisits >= 10000);
+    }
+    delete nnEval;
+    cout << endl;
+  }
 
   {
     cout << "===================================================================" << endl;

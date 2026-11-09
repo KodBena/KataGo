@@ -2,7 +2,9 @@
 #define SEARCH_SEARCH_H_
 
 #include <atomic>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <unordered_set>
 
@@ -194,6 +196,13 @@ struct Search {
 
   SearchNode* rootNode;
   SearchNodeTable* nodeTable;
+
+  // Event-driven reporting for visit-target analysis. The root node remains the authoritative
+  // visit counter; this threshold and condition variable only wake the reporting worker when
+  // that counter reaches the next requested target. Disabled for ordinary searches.
+  std::atomic<int64_t> rootVisitNotificationThreshold;
+  mutable std::mutex rootVisitNotificationMutex;
+  mutable std::condition_variable rootVisitNotificationCv;
   MutexPool* mutexPool;
   SubtreeValueBiasTable* subtreeValueBiasTable;
 
@@ -417,6 +426,13 @@ struct Search {
 
   //Get the number of visits recorded for the root node
   int64_t getRootVisits() const;
+
+  // Event-driven root visit notification used by AsyncBot's visit-target callback worker.
+  // A non-positive threshold disables notifications. Each positive threshold is one-shot;
+  // setting it also checks the current root count, covering a reused root already beyond it.
+  void setRootVisitNotificationThreshold(int64_t threshold);
+  bool waitForRootVisitThreshold(int64_t threshold, const std::atomic<bool>& shouldStop) const;
+  void wakeRootVisitWaiters() const;
   //Get the root node's policy prediction
   bool getPolicy(float policyProbs[NNPos::MAX_NN_POLICY_SIZE]) const;
   bool getPolicy(const SearchNode* node, float policyProbs[NNPos::MAX_NN_POLICY_SIZE]) const;
@@ -505,6 +521,8 @@ struct Search {
   //================================================================================================================
 
 private:
+  void notifyRootVisitThresholdIfReached(int64_t observedRootVisits) const;
+
   static constexpr double POLICY_ILLEGAL_SELECTION_VALUE = -1e50;
   static constexpr double FUTILE_VISITS_PRUNE_VALUE = -1e40;
   static constexpr double EVALUATING_SELECTION_VALUE_PENALTY = 1e20;

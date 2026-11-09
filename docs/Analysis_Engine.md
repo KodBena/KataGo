@@ -423,15 +423,37 @@ Explanation of fields (including some optional fields not present in the above q
            * `preaz_{BR}_{WR}` or `rank_{BR}_{WR}`: Same, but predict how black with the rank BR and white with the rank WR would play against each other, *knowing* that the other player is stronger/weaker than them. Warning: for rank differences > 9 ranks, or drastically mis-matched to the handicap used in the game, this may be out of distribution due to lack of training data and the model might not behave well! Experiment with care.
            * `proyear_1800` through `proyear_2023`: Imitate pro and strong insei moves based on historical game records from the specified year and surrounding years.
            * See also section below, "Human SL Analysis Guide" for various other parameters that are interesting to set in conjunction with this.
-   * `reportDuringSearchEvery (float)`: Optional. Specify a number of seconds such that while this position is being searched, KataGo will report the partial analysis every that many seconds. This is a legacy time-based reporting control; it is not a visit-count sampling contract.
-   * `firstReportDuringSearchAfter (float)`: Optional. Specify the requested delay before the first partial report. This is also time-based.
+   * `reportAtVisits (list of positive integers)`: Optional. Request partial diagnostics snapshots when the root visit count first reaches or exceeds each target. Targets must be strictly increasing and fit in a positive signed 64-bit integer. This option requires an enabled `includeDiagnostics` object. See "MCTS research reporting note" below for checkpoint and overshoot semantics.
+   * `reportDuringSearchEvery (float)`: Optional. Specify a number of seconds such that while this position is being searched, KataGo will report the partial analysis every that many seconds. This is a legacy time-based reporting control; it is not a visit-count sampling contract. It cannot be combined with an enabled `includeDiagnostics` request.
+   * `firstReportDuringSearchAfter (float)`: Optional. Specify the requested delay before the first partial report. This is also time-based and cannot be combined with an enabled `includeDiagnostics` request.
    * `priority (int)`: Optional. Analysis threads will prefer handling queries with the highest priority unless already started on another task, breaking ties in favor of earlier queries. If not specified, defaults to 0.
    * `priorities (list of integers)`: Optional. When using analyzeTurns, you can use this instead of `priority` if you want a different priority per turn. Must be of same length as `analyzeTurns`, `priorities[0]` is the priority for `analyzeTurns[0]`, `priorities[1]` is the priority for `analyzeTurns[1]`, etc.
 
 
 #### MCTS research reporting note
 
-For the MCTS research workflow, do not send `reportDuringSearchEvery` or `firstReportDuringSearchAfter`. These options are based on elapsed time, not root-visit targets, and must not be used to define research snapshots. `reportAtVisits` is the intended visit-target request option, but it is not implemented in this checkpoint. Until visit-triggered reporting is implemented, a research request should omit both time-based fields and use its final analysis response. The diagnostics envelope described below is also attached to any ordinary partial report produced by the existing engine reporting mechanism, but that does not make such a report a valid visit-target sample.
+For MCTS research, use `reportAtVisits` rather than elapsed-time reporting. For example:
+
+```json
+{
+  "id": "research-42",
+  "includeDiagnostics": { "version": 1, "level": "rootMoves" },
+  "reportAtVisits": [500, 1000, 2000]
+}
+```
+
+`reportAtVisits` is an event-driven reporting contract. Search workers notify the reporting worker when root visit updates reach the next target; the reporting worker serializes the ordinary analysis response. There is no clock-based polling cadence in this path. A callback is not promised at the exact requested count: multiple search threads can advance root visits between observations, and a report may overshoot one or more targets.
+
+Every partial response includes `diagnostics.visitCheckpoint` with:
+
+- `actualRootVisits`: the actual root visit count serialized in that same response's `rootInfo.visits` field.
+- `triggeredTargets`: the requested targets first accounted for by this snapshot. Multiple targets may be grouped when the actual count has crossed more than one.
+- `overshoot`: one object per triggered target, with `target` and `visits` (the non-negative difference `actualRootVisits - target`).
+- `pendingTargets`: targets not yet reached by this snapshot.
+
+The final response also includes `visitCheckpoint`. Its `triggeredTargets` and `overshoot` account for targets first reached since the preceding partial response (including targets reached too late for a partial snapshot), and `unreachedTargets` lists targets never reached by the final root visit count. Targets are accounted for at most once across the partial and final responses. A request that reaches no target before search ends still receives its usual final response, with all targets listed as unreached. A `noResults` termination response uses `actualRootVisits: null` because no reportable root snapshot is available.
+
+An enabled `includeDiagnostics` request is rejected if either `reportDuringSearchEvery` or `firstReportDuringSearchAfter` is also present, whether or not `reportAtVisits` was supplied. Thus diagnostics requests either use visit-target partial snapshots or receive only the final diagnostics response. Legacy time-based reporting remains available for requests that do not enable diagnostics; it must not be used as a research sampling contract.
 
 ### Responses
 
@@ -539,7 +561,7 @@ See formatted response.
 
 #### Opt-in `diagnostics` response object
 
-When `includeDiagnostics` is enabled, the ordinary analysis response gains an additive `diagnostics` object. The same payload is included on successful partial and final analysis reports. If a request terminates with `noResults`, the metadata envelope is included there as well; root policy and move details are omitted when there is no reportable search result.
+When `includeDiagnostics` is enabled, the ordinary analysis response gains an additive `diagnostics` object. The payload is included on successful final reports and on partial reports triggered by `reportAtVisits`. Diagnostics-enabled requests cannot use the legacy elapsed-time partial-report fields. If a request terminates with `noResults`, the metadata envelope is included there as well; root policy and move details are omitted when there is no reportable search result.
 
 The v1 payload has the following shape (arrays abbreviated):
 
@@ -625,6 +647,8 @@ The existing `moveInfos` and `rootInfo` values continue to use the analysis pers
 
 The selection values are emitted from the same `getPlaySelectionValues` calculation that produces KataGo's move ordering; diagnostics do not independently reimplement the LCB formula. `moveInfos.visits` remains child-node visits, while `moveInfos.edgeVisits` remains root-edge allocation. The diagnostics payload does not alter either count or the selected move.
 
+When `reportAtVisits` is present, the same `diagnostics` object also contains `visitCheckpoint` as described above. In particular, `visitCheckpoint.actualRootVisits` is copied from the `rootInfo.visits` value in the same serialized snapshot, so the trigger metadata cannot claim a different count from the analysis payload.
+
 
 **All values will be from the perspective of `reportAnalysisWinratesAs` as specified in the analysis config file.**
 
@@ -635,7 +659,7 @@ The various "human" fields are available if -human-model is provided and humanSL
 Current fields are:
 
    * `id`: The same id string that was provided on the query.
-   * `isDuringSearch`: Normally false. If `reportDuringSearchEvery` is provided, then will be true on the reports during the middle of the search before the search is complete. Every position searched will still always conclude with exactly one final response when the search is completed where this field is false.
+   * `isDuringSearch`: Normally false. For requests without diagnostics, `reportDuringSearchEvery` or `firstReportDuringSearchAfter` can produce legacy time-based partial reports. For diagnostics requests, `reportAtVisits` produces visit-triggered partial reports instead. Every position searched still concludes with exactly one final response when the search is completed, with this field false.
    * `turnNumber`: The turn number being analyzed.
    * `moveInfos`: A list of JSON dictionaries, one per move that KataGo considered, with fields indicating the results of analysis. Current fields are:
       * `move` - The move being analyzed.
@@ -1057,7 +1081,7 @@ Responses to terminated queries may be missing their data fields if no analysis 
 
 The terminate query itself will result in a response as well, to acknowledge receipt and processing of the action. The response consists of echoing a json object back with exactly the same fields and data of the query.
 
-The response will NOT generally wait for all of the effects of the action to take place - it may take a small amount of additional time for ongoing searches to actually terminate and report their partial results. A client of this API that wants to wait for all terminated queries to finish should on its own track the set of queries that it has sent for analysis, and wait for all of them to have finished. This can be done by relying on the property that every analysis query, whether terminated or not, and regardless of `reportDuringSearchEvery`, will conclude with exactly one reply where `isDuringSearch` is `false` - such a reply can therefore be used as a marker that an analysis query has finished. (Except during shutdown of the engine if `-quit-without-waiting` was specified).
+The response will NOT generally wait for all of the effects of the action to take place - it may take a small amount of additional time for ongoing searches to actually terminate and report their partial results. A client of this API that wants to wait for all terminated queries to finish should on its own track the set of queries that it has sent for analysis, and wait for all of them to have finished. This can be done by relying on the property that every analysis query, whether terminated or not, regardless of whether partial reporting is configured by elapsed time or visit targets, will conclude with exactly one reply where `isDuringSearch` is `false` - such a reply can therefore be used as a marker that an analysis query has finished. (Except during shutdown of the engine if `-quit-without-waiting` was specified).
 
 #### terminate_all
 

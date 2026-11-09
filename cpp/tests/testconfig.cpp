@@ -1,5 +1,7 @@
 #include "../tests/tests.h"
 
+#include <limits>
+
 #include "../core/config_parser.h"
 #include "../core/fileutils.h"
 #include "../core/mainargs.h"
@@ -86,6 +88,63 @@ void Tests::runAnalysisDiagnosticsRequestParsingTests() {
   expectError({{"version", 1}, {"level", "root"}, {"includeSelectionBreakdown", "yes"}}, "includeDiagnostics.includeSelectionBreakdown");
   expectError({{"version", 1}, {"level", "root"}, {"includeSelectionBreakdown", true}}, "includeDiagnostics.includeSelectionBreakdown");
   expectError({{"version", 1}, {"level", "root"}, {"includeAllTreeNodes", true}}, "includeDiagnostics.includeAllTreeNodes");
+
+  vector<int64_t> visitTargets;
+  error = parseReportAtVisits(json::array({500,1000,2000}), visitTargets);
+  testAssert(!error.has_value());
+  testAssert(visitTargets == vector<int64_t>({500,1000,2000}));
+
+  auto expectVisitTargetError = [](const json& value, const string& expectedField) {
+    vector<int64_t> parsed = {123};
+    const std::optional<AnalysisDiagnosticsOptionsError> parseError = parseReportAtVisits(value, parsed);
+    testAssert(parseError.has_value());
+    testAssert(parseError->field == expectedField);
+    testAssert(parsed.empty());
+  };
+  expectVisitTargetError(nullptr, "reportAtVisits");
+  expectVisitTargetError(json::array(), "reportAtVisits");
+  expectVisitTargetError(json::array({0}), "reportAtVisits[0]");
+  expectVisitTargetError(json::array({-1}), "reportAtVisits[0]");
+  expectVisitTargetError(json::array({1.5}), "reportAtVisits[0]");
+  expectVisitTargetError(json::array({1,"2"}), "reportAtVisits[1]");
+  expectVisitTargetError(json::array({500,500}), "reportAtVisits[1]");
+  expectVisitTargetError(json::array({500,499}), "reportAtVisits[1]");
+  expectVisitTargetError(json::array({std::numeric_limits<uint64_t>::max()}), "reportAtVisits[0]");
+
+  json partialCheckpoint = makeAnalysisVisitCheckpoint(512, vector<int64_t>({500}), vector<int64_t>({1000}), false);
+  testAssert(partialCheckpoint["actualRootVisits"] == 512);
+  testAssert(partialCheckpoint["triggeredTargets"] == json::array({500}));
+  testAssert(partialCheckpoint["overshoot"][0]["target"] == 500);
+  testAssert(partialCheckpoint["overshoot"][0]["visits"] == 12);
+  testAssert(partialCheckpoint["pendingTargets"] == json::array({1000}));
+  testAssert(!partialCheckpoint.contains("unreachedTargets"));
+
+  json finalCheckpoint = makeAnalysisVisitCheckpoint(1200, vector<int64_t>({1000}), vector<int64_t>({2000}), true);
+  testAssert(finalCheckpoint["actualRootVisits"] == 1200);
+  testAssert(finalCheckpoint["overshoot"][0]["visits"] == 200);
+  testAssert(finalCheckpoint["unreachedTargets"] == json::array({2000}));
+  testAssert(!finalCheckpoint.contains("pendingTargets"));
+
+  json noResultsCheckpoint = makeAnalysisVisitCheckpoint(std::nullopt, vector<int64_t>(), vector<int64_t>({500}), true);
+  testAssert(noResultsCheckpoint["actualRootVisits"].is_null());
+  testAssert(noResultsCheckpoint["unreachedTargets"] == json::array({500}));
+
+  // Target progress groups every threshold crossed by one observed snapshot and never attributes
+  // a target twice. A final snapshot can consume targets that search reached before a callback ran.
+  AnalysisVisitTargetProgress progress;
+  progress.reset(vector<int64_t>({500,1000,2000}));
+  testAssert(progress.targets() == vector<int64_t>({500,1000,2000}));
+  testAssert(progress.consumeReached(499).empty());
+  testAssert(progress.remaining() == vector<int64_t>({500,1000,2000}));
+  testAssert(progress.consumeReached(1200) == vector<int64_t>({500,1000}));
+  testAssert(progress.remaining() == vector<int64_t>({2000}));
+  testAssert(progress.consumeReached(2200) == vector<int64_t>({2000}));
+  testAssert(progress.remaining().empty());
+  testAssert(progress.consumeReached(3000).empty());
+  progress.reset(vector<int64_t>({10,20}));
+  testAssert(progress.consumeReached(25) == vector<int64_t>({10,20}));
+  progress.reset(vector<int64_t>());
+  testAssert(progress.empty());
 }
 
 void Tests::runAnalysisDiagnosticsEnvelopeTests() {

@@ -133,6 +133,16 @@ class AsyncBot {
     const std::function<void(const Search* search)>& callback,
     const std::function<void()>& onSearchBegun
   );
+  //Same as synchronous analyze, but emits partial callbacks only after requested root visit targets.
+  //The callback returns the root visit count captured by the snapshot it emitted, or -1 to stop callbacks.
+  Loc genMoveSynchronousAnalyzeAtVisits(
+    Player movePla,
+    const TimeControls& tc,
+    double searchFactor,
+    const std::vector<int64_t>& visitTargets,
+    const std::function<int64_t(const Search* search)>& callback,
+    const std::function<void()>& onSearchBegun
+  );
 
   //Wait for the ongoing search to end, if any search is running.
   void waitForSearchToEnd();
@@ -166,6 +176,8 @@ class AsyncBot {
   double analyzeCallbackPeriod;
   double analyzeFirstCallbackAfter;
   std::function<void(const Search* search)> analyzeCallback;
+  std::vector<int64_t> analyzeCallbackVisitTargets;
+  std::function<int64_t(const Search* search)> analyzeVisitCallback;
   std::function<void()> searchBegunCallback;
 
   void stopAndWaitAlreadyLocked(std::unique_lock<std::mutex>& lock);
