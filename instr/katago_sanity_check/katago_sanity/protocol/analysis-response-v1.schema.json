@@ -1,0 +1,698 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/KodBena/KataGo/blob/visit-selection-investigation/instr/katago_sanity_check/protocol/analysis-response-v1.schema.json",
+  "title": "KataGo diagnostics analysis-engine response v1",
+  "description": "Executable consumer contract for diagnostics-enabled analysis responses. Producer paths are serialized by cpp/command/analysis.cpp, cpp/command/analysisdiagnostics.h, and cpp/search/searchresults.cpp.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/AnalysisResult"
+    },
+    {
+      "$ref": "#/$defs/NoResults"
+    },
+    {
+      "$ref": "#/$defs/AnalysisError"
+    },
+    {
+      "$ref": "#/$defs/AnalysisWarning"
+    }
+  ],
+  "$defs": {
+    "AnalysisModel": {
+      "type": "object",
+      "required": [
+        "internalName"
+      ],
+      "properties": {
+        "internalName": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": true
+    },
+    "AnalysisPerspective": {
+      "type": "object",
+      "required": [
+        "requested",
+        "resolvedPlayer"
+      ],
+      "properties": {
+        "requested": {
+          "enum": [
+            "sideToMove",
+            "white",
+            "black"
+          ]
+        },
+        "resolvedPlayer": {
+          "enum": [
+            "WHITE",
+            "BLACK"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "SearchParameters": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "PolicyVector": {
+      "type": "array",
+      "items": {
+        "type": [
+          "number",
+          "null"
+        ]
+      }
+    },
+    "OptimisticHeadAvailable": {
+      "type": "object",
+      "required": [
+        "status",
+        "distribution"
+      ],
+      "properties": {
+        "status": {
+          "const": "available"
+        },
+        "distribution": {
+          "$ref": "#/$defs/PolicyVector"
+        }
+      },
+      "additionalProperties": true
+    },
+    "OptimisticHeadUnavailable": {
+      "type": "object",
+      "required": [
+        "status",
+        "reason",
+        "distribution"
+      ],
+      "properties": {
+        "status": {
+          "const": "unavailable"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "distribution": {
+          "type": "null"
+        }
+      },
+      "additionalProperties": true
+    },
+    "OptimisticHead": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/OptimisticHeadAvailable"
+        },
+        {
+          "$ref": "#/$defs/OptimisticHeadUnavailable"
+        }
+      ]
+    },
+    "PolicyTransformMetadata": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "PolicyDiagnosticsAvailable": {
+      "type": "object",
+      "required": [
+        "status",
+        "arrayOrder",
+        "boardWidth",
+        "boardHeight",
+        "passIndex",
+        "ordinaryHead",
+        "optimisticHead",
+        "afterOptimismBlend",
+        "effectiveRootPrior",
+        "optimism",
+        "effectiveRootPriorProcessing"
+      ],
+      "properties": {
+        "status": {
+          "const": "available"
+        },
+        "arrayOrder": {
+          "const": "rowMajorBoardPointsThenPass"
+        },
+        "boardWidth": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "boardHeight": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "passIndex": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "illegalOrOutOfBoard": {
+          "const": "null"
+        },
+        "ordinaryHead": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PolicyVector"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "optimisticHead": {
+          "$ref": "#/$defs/OptimisticHead"
+        },
+        "afterOptimismBlend": {
+          "$ref": "#/$defs/PolicyVector"
+        },
+        "effectiveRootPrior": {
+          "$ref": "#/$defs/PolicyVector"
+        },
+        "optimism": {
+          "type": "object",
+          "required": [
+            "rootCoefficientUsed",
+            "configuredRootCoefficient",
+            "nonRootCoefficient"
+          ],
+          "additionalProperties": true
+        },
+        "effectiveRootPriorProcessing": {
+          "$ref": "#/$defs/PolicyTransformMetadata"
+        }
+      },
+      "additionalProperties": true
+    },
+    "PolicyDiagnosticsUnavailable": {
+      "type": "object",
+      "required": [
+        "status",
+        "reason"
+      ],
+      "properties": {
+        "status": {
+          "const": "unavailable"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "PolicyDiagnostics": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/PolicyDiagnosticsAvailable"
+        },
+        {
+          "$ref": "#/$defs/PolicyDiagnosticsUnavailable"
+        }
+      ]
+    },
+    "ChildNNAvailable": {
+      "type": "object",
+      "required": [
+        "available",
+        "perspective",
+        "winProbability",
+        "lossProbability",
+        "noResultProbability",
+        "scoreMeanPoints",
+        "scoreStdevPoints",
+        "leadPoints",
+        "shorttermWinlossErrorInWinrate",
+        "shorttermScoreErrorPoints",
+        "timeLeftTurns"
+      ],
+      "properties": {
+        "available": {
+          "const": true
+        },
+        "perspective": {
+          "enum": [
+            "WHITE",
+            "BLACK"
+          ]
+        },
+        "winProbability": {
+          "type": "number"
+        },
+        "lossProbability": {
+          "type": "number"
+        },
+        "noResultProbability": {
+          "type": "number"
+        },
+        "scoreMeanPoints": {
+          "type": "number"
+        },
+        "scoreStdevPoints": {
+          "type": "number",
+          "minimum": 0
+        },
+        "leadPoints": {
+          "type": "number"
+        },
+        "shorttermWinlossErrorInWinrate": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "shorttermScoreErrorPoints": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "timeLeftTurns": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "ChildNNUnavailable": {
+      "type": "object",
+      "required": [
+        "available",
+        "reason"
+      ],
+      "properties": {
+        "available": {
+          "const": false
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "ChildNN": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ChildNNAvailable"
+        },
+        {
+          "$ref": "#/$defs/ChildNNUnavailable"
+        }
+      ]
+    },
+    "SelectionDiagnostics": {
+      "type": "object",
+      "required": [
+        "preLcb",
+        "postLcb",
+        "playSelectionValue",
+        "lcbCandidateEligible",
+        "lcbAdjustmentApplied",
+        "utilityLcb",
+        "lcbRadius"
+      ],
+      "properties": {
+        "preLcb": {
+          "type": "number"
+        },
+        "postLcb": {
+          "type": "number"
+        },
+        "playSelectionValue": {
+          "type": "number"
+        },
+        "lcbCandidateEligible": {
+          "type": "boolean"
+        },
+        "lcbAdjustmentApplied": {
+          "type": "boolean"
+        },
+        "utilityLcb": {
+          "type": "number"
+        },
+        "lcbRadius": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": true
+    },
+    "MoveDetail": {
+      "type": "object",
+      "required": [
+        "move"
+      ],
+      "properties": {
+        "move": {
+          "type": "string",
+          "minLength": 1
+        },
+        "childNN": {
+          "$ref": "#/$defs/ChildNN"
+        },
+        "selection": {
+          "$ref": "#/$defs/SelectionDiagnostics"
+        }
+      },
+      "additionalProperties": true
+    },
+    "VisitOvershoot": {
+      "type": "object",
+      "required": [
+        "target",
+        "visits"
+      ],
+      "properties": {
+        "target": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "visits": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": true
+    },
+    "VisitCheckpointPartial": {
+      "type": "object",
+      "required": [
+        "actualRootVisits",
+        "triggeredTargets",
+        "overshoot",
+        "pendingTargets"
+      ],
+      "properties": {
+        "actualRootVisits": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "triggeredTargets": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "overshoot": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VisitOvershoot"
+          }
+        },
+        "pendingTargets": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "VisitCheckpointFinal": {
+      "type": "object",
+      "required": [
+        "actualRootVisits",
+        "triggeredTargets",
+        "overshoot",
+        "unreachedTargets"
+      ],
+      "properties": {
+        "actualRootVisits": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "triggeredTargets": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "overshoot": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VisitOvershoot"
+          }
+        },
+        "unreachedTargets": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "VisitCheckpointNoResults": {
+      "type": "object",
+      "required": [
+        "actualRootVisits",
+        "triggeredTargets",
+        "overshoot",
+        "unreachedTargets"
+      ],
+      "properties": {
+        "actualRootVisits": {
+          "type": "null"
+        },
+        "triggeredTargets": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "overshoot": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "unreachedTargets": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "VisitCheckpoint": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/VisitCheckpointPartial"
+        },
+        {
+          "$ref": "#/$defs/VisitCheckpointFinal"
+        },
+        {
+          "$ref": "#/$defs/VisitCheckpointNoResults"
+        }
+      ]
+    },
+    "AnalysisMoveInfo": {
+      "type": "object",
+      "required": [
+        "move",
+        "visits",
+        "edgeVisits",
+        "order",
+        "playSelectionValue"
+      ],
+      "properties": {
+        "move": {
+          "type": "string",
+          "minLength": 1
+        },
+        "visits": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "edgeVisits": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "order": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "playSelectionValue": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": true
+    },
+    "AnalysisRootInfo": {
+      "type": "object",
+      "required": [
+        "visits"
+      ],
+      "properties": {
+        "visits": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": true
+    },
+    "AnalysisDiagnostics": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "model",
+        "perspective",
+        "analysisPVLen",
+        "searchParams"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "model": {
+          "$ref": "#/$defs/AnalysisModel"
+        },
+        "perspective": {
+          "$ref": "#/$defs/AnalysisPerspective"
+        },
+        "analysisPVLen": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "searchParams": {
+          "$ref": "#/$defs/SearchParameters"
+        },
+        "policy": {
+          "$ref": "#/$defs/PolicyDiagnostics"
+        },
+        "moveDetails": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MoveDetail"
+          }
+        },
+        "visitCheckpoint": {
+          "$ref": "#/$defs/VisitCheckpoint"
+        }
+      },
+      "additionalProperties": true
+    },
+    "AnalysisResult": {
+      "type": "object",
+      "required": [
+        "id",
+        "turnNumber",
+        "isDuringSearch",
+        "moveInfos",
+        "rootInfo",
+        "diagnostics"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "turnNumber": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "isDuringSearch": {
+          "type": "boolean"
+        },
+        "moveInfos": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AnalysisMoveInfo"
+          }
+        },
+        "rootInfo": {
+          "$ref": "#/$defs/AnalysisRootInfo"
+        },
+        "diagnostics": {
+          "$ref": "#/$defs/AnalysisDiagnostics"
+        }
+      },
+      "additionalProperties": true
+    },
+    "NoResults": {
+      "type": "object",
+      "required": [
+        "id",
+        "turnNumber",
+        "isDuringSearch",
+        "noResults",
+        "diagnostics"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "turnNumber": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "isDuringSearch": {
+          "const": false
+        },
+        "noResults": {
+          "const": true
+        },
+        "diagnostics": {
+          "$ref": "#/$defs/AnalysisDiagnostics"
+        }
+      },
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "moveInfos"
+            ]
+          },
+          {
+            "required": [
+              "rootInfo"
+            ]
+          }
+        ]
+      },
+      "additionalProperties": true
+    },
+    "AnalysisError": {
+      "type": "object",
+      "required": [
+        "error"
+      ],
+      "properties": {
+        "error": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "AnalysisWarning": {
+      "type": "object",
+      "required": [
+        "warning"
+      ],
+      "properties": {
+        "warning": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

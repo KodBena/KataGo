@@ -8,7 +8,7 @@ The command remains `python katago_sanity_check.py`, while reusable code now liv
 
 - `models.py`, `ports.py`, and `config.py` define the data records, injected interfaces, and run configuration.
 - `sgf.py` deterministically decodes SGF main lines. Random turn selection is a separate `select_analysis_position` operation in the sampling workflow.
-- `sampling.py` owns candidate sampling and SGF decoding; `analysis.py` owns the analysis-engine request/response contract.
+- `sampling.py` owns candidate sampling and SGF decoding; `analysis.py` owns request semantics; `protocol/analysis-response-v1.schema.json` is the executable response contract and `protocol_types.py` is generated from it.
 - `engine_workflow.py` performs the model/search-parameter handshake and per-position model analyses.
 - `adapters/` contains PostgreSQL and WebSocket implementations; `audit.py` contains the append-only JSONL writer.
 - `runner.py` coordinates the use case through ports; `cli.py` is the composition root that supplies concrete adapters.
@@ -33,6 +33,7 @@ Python 3.11+ is recommended.
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
+python -m katago_sanity.protocol.generate_types
 
 export RESEARCH_DATABASE_URL='postgresql+psycopg://bork@192.168.122.1/omegago'
 python katago_sanity_check.py --ws-url ws://HOST:PORT --samples 1 --max-visits 1200
@@ -61,7 +62,7 @@ python katago_sanity_check.py \
 - The original `game_source` SGF is preferred because LengYue's canonical SGF intentionally strips comments, variations, and non-essential metadata. `ruleset` is retained separately in `game_source`.
 - If a source SGF has neither `game_source.ruleset` nor SGF `RU`, the explicit `--default-rules` fallback is used and is visible in the sampled-position event in the audit log.
 - This is a protocol/serialization sanity check, not a statistical comparison of the two models. It does not try to establish the visit-allocation anomaly.
-- The response validator follows the documented high-level payload contract supplied for this extension. If the implementation uses different key paths for the same documented data, update the validator to the actual published schema rather than weakening validation silently.
+- The response boundary validates decoded diagnostics messages against the executable v1 JSON Schema before semantic checks. Model attribution and perspective are read from `diagnostics.model` and `diagnostics.perspective`; `moveDetails` is an array with nested `selection`. Regenerate the TypedDict view with `python -m katago_sanity.protocol.generate_types`.
 
 
 ## Verification boundary

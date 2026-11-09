@@ -3,3 +3,4 @@ psycopg[binary]>=3.2,<4
 sgfmill>=1.1,<2
 websockets>=13,<17
 pytest>=8,<10
+jsonschema>=4.23,<5

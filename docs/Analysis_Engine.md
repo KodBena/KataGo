@@ -563,7 +563,7 @@ See formatted response.
 
 When `includeDiagnostics` is enabled, the ordinary analysis response gains an additive `diagnostics` object. The payload is included on successful final reports and on partial reports triggered by `reportAtVisits`. Diagnostics-enabled requests cannot use the legacy elapsed-time partial-report fields. If a request terminates with `noResults`, the metadata envelope is included there as well; root policy and move details are omitted when there is no reportable search result.
 
-The v1 payload has the following shape (arrays abbreviated):
+The v1 payload has the following shape (arrays abbreviated). Its executable JSON Schema is maintained at `instr/katago_sanity_check/protocol/analysis-response-v1.schema.json`; Python response types are generated from that schema:
 
 ```json
 {
@@ -639,7 +639,7 @@ The existing `moveInfos` and `rootInfo` values continue to use the analysis pers
    * `childNN.winProbability`, `lossProbability`, and `noResultProbability`: Raw neural-network probabilities for the position after the candidate move.
    * `childNN.scoreMeanPoints`, `scoreStdevPoints`, and `leadPoints`: Raw post-move NN score predictions, in points.
    * `childNN.shorttermWinlossErrorInWinrate`: Raw predicted short-term winrate error, in winrate units. `shorttermScoreErrorPoints` is in points. Unsupported model outputs are JSON `null` rather than a sentinel or searched statistic.
-   * `childNN.varTimeLeft`: The model's raw time-left/remaining-game-variance prediction. Its units are model-specific; it is `null` when unsupported.
+   * `childNN.timeLeftTurns`: The model's raw time-left/remaining-game-variance prediction. Its units are model-specific; it is `null` when unsupported.
    * `selection.preLcb`: Selection weight entering the LCB adjustment, after the pre-existing root exploration-weight reduction.
    * `selection.postLcb`: Selection weight immediately after the LCB adjustment, before chosen-move subtraction/pruning, optional human-policy blending, and later scaling.
    * `selection.playSelectionValue`: The existing final value used to produce `moveInfos.order`. It is intentionally distinct from `postLcb`.
