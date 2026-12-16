@@ -291,6 +291,8 @@ struct Search {
   void setPosition(Player pla, const Board& board, const BoardHistory& history);
   void setCaptureRootPolicyHeads(bool enabled);
 
+  //Makes pla the player to move by restarting the history at the current position (BoardHistory::restartWithPlayerToMove).
+  //pla must not already be the player to move.
   void setPlayerAndClearHistory(Player pla);
   void setPlayerIfNew(Player pla);
   void setKomiIfNew(float newKomi); //Does not clear history, does clear search unless komi is equal.
