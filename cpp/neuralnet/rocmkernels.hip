@@ -31,14 +31,24 @@ bool rocmArchHasDot2(const char* gcnArchName) {
   );
 }
 
-bool rocmDot2AttentionAutoArch(const char* gcnArchName) {
+bool rocmDot2AttentionPreferredArch(const char* gcnArchName) {
   const std::string arch = rkArchBaseName(gcnArchName);
-  return arch.size() == 7 && arch.compare(0, 6, "gfx103") == 0 && arch[6] >= '0' && arch[6] <= '6';
+  return
+    arch.compare(0, 5, "gfx10") == 0 || arch.compare(0, 5, "gfx11") == 0 || arch.compare(0, 5, "gfx12") == 0 ||
+    arch.compare(0, 5, "gfx94") == 0;
 }
 
 typedef _Float16 rk_h2 __attribute__((ext_vector_type(2)));
 
 static __device__ __forceinline__ rk_h2 rkU32ToH2(uint32_t u) { return __builtin_bit_cast(rk_h2, u); }
+// Round-to-nearest pack, for outputs. rkPackF32ToH2 rounds toward zero, which is cheaper and fine
+// for the softmax weights, whose rounding cancels between numerator and denominator.
+static __device__ __forceinline__ uint32_t rkPackF32ToH2Rn(float a, float b) {
+  rk_h2 r;
+  r[0] = (_Float16)a;
+  r[1] = (_Float16)b;
+  return __builtin_bit_cast(uint32_t, r);
+}
 static __device__ __forceinline__ uint32_t rkPackF32ToH2(float a, float b) {
   return __builtin_bit_cast(uint32_t, __builtin_amdgcn_cvt_pkrtz(a, b));
 }
@@ -444,10 +454,10 @@ void rkDot2AttnKernel(
     #pragma unroll
     for(int j = 0; j < DV4; j++) {
       uint4 v;
-      v.x = rkPackF32ToH2(acc[i][j * 8 + 0] * inv, acc[i][j * 8 + 1] * inv);
-      v.y = rkPackF32ToH2(acc[i][j * 8 + 2] * inv, acc[i][j * 8 + 3] * inv);
-      v.z = rkPackF32ToH2(acc[i][j * 8 + 4] * inv, acc[i][j * 8 + 5] * inv);
-      v.w = rkPackF32ToH2(acc[i][j * 8 + 6] * inv, acc[i][j * 8 + 7] * inv);
+      v.x = rkPackF32ToH2Rn(acc[i][j * 8 + 0] * inv, acc[i][j * 8 + 1] * inv);
+      v.y = rkPackF32ToH2Rn(acc[i][j * 8 + 2] * inv, acc[i][j * 8 + 3] * inv);
+      v.z = rkPackF32ToH2Rn(acc[i][j * 8 + 4] * inv, acc[i][j * 8 + 5] * inv);
+      v.w = rkPackF32ToH2Rn(acc[i][j * 8 + 6] * inv, acc[i][j * 8 + 7] * inv);
       o[j] = v;
     }
   }
@@ -527,7 +537,20 @@ void rocmDot2Attention(
   // merge costs it occupancy, only from 2 splits below half.
   const long long waves = (long long)((seqLen + NT * TM - 1) / (NT * TM)) * batchSize * numHeads * (NT / waveSize);
   const long long targetWaves = 32LL * numMultiprocessors;
-  if(headDim == 32)
+  if(headDim == 32 && waveSize == 64) {
+    // Measured on gfx942 with tf3 nets: with 64-wide waves one query row per lane is best. Small
+    // launches gain from 8 key splits (10-25% faster end to end than the RDNA configuration at
+    // batch sizes 1-8), medium ones from 4 (8 splits lost 2-4% at batch sizes 64-256), and the
+    // largest are about even between 4 splits and none.
+    const long long waves64 = (long long)((seqLen + 63) / 64) * batchSize * numHeads;
+    if(waves64 * 8 <= targetWaves)
+      rkLaunchDot2Attention<32, 1, 64, 8>(
+        true, q, kc, vcw, perm, output, batchSize, seqLen, numHeads, numKVHeads, qStride, stream);
+    else
+      rkLaunchDot2Attention<32, 1, 64, 4>(
+        waves64 <= 2 * targetWaves, q, kc, vcw, perm, output, batchSize, seqLen, numHeads, numKVHeads, qStride, stream);
+  }
+  else if(headDim == 32)
     rkLaunchDot2Attention<32, TM32, NT32, 4>(
       waves <= 2 * targetWaves, q, kc, vcw, perm, output, batchSize, seqLen, numHeads, numKVHeads, qStride, stream);
   else

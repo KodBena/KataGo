@@ -815,7 +815,6 @@ elseif(USE_BACKEND STREQUAL "METAL")
   if(NOT "${CMAKE_CXX_COMPILER_ID}" STREQUAL "AppleClang")
     message(FATAL_ERROR "Project requires building with AppleClang. Have ${CMAKE_CXX_COMPILER_ID}")
   endif()
-  add_subdirectory(external/katagocoreml)
   list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/external/macos/cmake/modules")
 
   if (NOT CMAKE_OSX_SYSROOT)
@@ -825,6 +824,18 @@ elseif(USE_BACKEND STREQUAL "METAL")
   include(InitializeSwift)
   include(AddSwift)
   set(CMAKE_OSX_DEPLOYMENT_TARGET 13.0)
+  # CMake does not pass the deployment target to swiftc, which also links katago.
+  if(NOT CMAKE_Swift_FLAGS MATCHES "-target " AND NOT CMAKE_Swift_COMPILER_TARGET)
+    list(LENGTH CMAKE_OSX_ARCHITECTURES numOsxArchs)
+    if(numOsxArchs EQUAL 1)
+      set(swiftTargetArch "${CMAKE_OSX_ARCHITECTURES}")
+    else()
+      set(swiftTargetArch "${CMAKE_SYSTEM_PROCESSOR}")
+    endif()
+    string(APPEND CMAKE_Swift_FLAGS " -target ${swiftTargetArch}-apple-macosx${CMAKE_OSX_DEPLOYMENT_TARGET}")
+  endif()
+  # After the deployment target is set, so that katagocoreml is built for it too.
+  add_subdirectory(external/katagocoreml)
   set(NEURALNET_BACKEND_SOURCES
     neuralnet/metalbackend.cpp
     )
@@ -1710,6 +1721,12 @@ elseif(USE_BACKEND STREQUAL "ROCM")
     HINTS ${CMAKE_PREFIX_PATH} ENV HIP_PATH ENV ROCM_PATH
     PATH_SUFFIXES include
   )
+  # As for KATAGO_CK_TILE_INCLUDE_DIR above: find_path keeps a cached or user-provided value without
+  # checking it, and the probe signature below hashes the header, which fails hard if it is missing.
+  if(KATAGO_CK_INCLUDE_DIR AND NOT EXISTS "${KATAGO_CK_INCLUDE_DIR}/ck/tensor_operation/gpu/device/impl/device_gemm_dpp.hpp")
+    message(WARNING "KATAGO_CK_INCLUDE_DIR=${KATAGO_CK_INCLUDE_DIR} does not contain ck/tensor_operation/gpu/device/impl/device_gemm_dpp.hpp; ignoring it")
+    set(KATAGO_CK_INCLUDE_DIR "KATAGO_CK_INCLUDE_DIR-NOTFOUND")
+  endif()
   set(KATAGO_CK_GEMM_ARCHS "")
   foreach(_arch ${CMAKE_HIP_ARCHITECTURES})
     string(REGEX REPLACE ":.*$" "" _arch_base "${_arch}")
