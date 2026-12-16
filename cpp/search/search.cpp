@@ -90,6 +90,7 @@ Search::Search(const SearchParams& params, NNEvaluator* nnEval, NNEvaluator* hum
    cacheAttribution(),
    searchParams(params),numSearchesBegun(0),searchNodeAge(0),
    plaThatSearchIsFor(C_EMPTY),plaThatSearchIsForLastSearch(C_EMPTY),
+   visitCapForBlack(0),visitCapForWhite(0),
    lastSearchNumPlayouts(0),
    effectiveSearchTimeCarriedOver(0.0),
    randSeed(rSeed),
@@ -175,6 +176,12 @@ Player Search::getRootPla() const {
 
 Player Search::getPlayoutDoublingAdvantagePla() const {
   return searchParams.playoutDoublingAdvantagePla == C_EMPTY ? plaThatSearchIsFor : searchParams.playoutDoublingAdvantagePla;
+}
+
+Player Search::getVisitCappedPla() const {
+  if(searchParams.visitCapContempt <= 0)
+    return C_EMPTY;
+  return searchParams.visitCapContemptPla == C_EMPTY ? getOpp(plaThatSearchIsFor) : searchParams.visitCapContemptPla;
 }
 
 bool Search::resolveAlwaysComputePassAliveUnderSuicideRules(const SearchParams& params, const NNEvaluator* nnEval) {
@@ -781,6 +788,8 @@ void Search::beginSearch(bool pondering) {
     }
   }
   plaThatSearchIsForLastSearch = plaThatSearchIsFor;
+
+  applyVisitCapsForSearch();
   //cout << "BEGINSEARCH " << PlayerIO::playerToString(rootPla) << " " << PlayerIO::playerToString(plaThatSearchIsFor) << endl;
 
   clearOldNNOutputs();
@@ -850,6 +859,9 @@ void Search::beginSearch(bool pondering) {
   //keeping cached search results from leaking across different params or across different models.
   if(searchParams.useEvalCache && searchParams.useGraphSearch) {
     evalCacheParamsHash = searchParams.getHash();
+    //Which player is capped can depend on plaThatSearchIsFor, which the params hash does not cover.
+    if(visitCapForBlack != 0 || visitCapForWhite != 0)
+      evalCacheParamsHash ^= Hash128(Hash::murmurMix((uint64_t)visitCapForBlack), Hash::murmurMix((uint64_t)visitCapForWhite + 0x9E3779B97F4A7C15ULL));
     evalCacheModelHash = getEvalCacheModelHash(
       nnEvaluator->getInternalModelName(),
       humanEvaluator != NULL ? std::optional<string>(humanEvaluator->getInternalModelName()) : std::nullopt
@@ -1221,6 +1233,24 @@ void Search::recursivelyRecordEvalCache(SearchNode& n) {
   applyRecursivelyPostOrderMulithreaded(nodes,&f);
 }
 
+
+void Search::applyVisitCapsForSearch() {
+  if(searchParams.visitCapContempt == 1 || searchParams.visitCapContempt < 0)
+    throw StringError("visitCapContempt must be 0 or at least 2");
+  int64_t newVisitCapForBlack = 0;
+  int64_t newVisitCapForWhite = 0;
+  Player cappedPla = getVisitCappedPla();
+  if(cappedPla == P_BLACK)
+    newVisitCapForBlack = searchParams.visitCapContempt;
+  else if(cappedPla == P_WHITE)
+    newVisitCapForWhite = searchParams.visitCapContempt;
+
+  if(newVisitCapForBlack != visitCapForBlack || newVisitCapForWhite != visitCapForWhite) {
+    clearSearch();
+    visitCapForBlack = newVisitCapForBlack;
+    visitCapForWhite = newVisitCapForWhite;
+  }
+}
 
 void Search::computeRootValues() {
   //rootSafeArea is strictly pass-alive groups and strictly safe territory.

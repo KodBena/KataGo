@@ -3,10 +3,6 @@
 
 #include <atomic>
 #include <condition_variable>
-#include <atomic>
-#include <mutex>
-#include <optional>
-#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -18,13 +14,11 @@
 #include "../core/multithread.h"
 #include "../core/threadsafequeue.h"
 #include "../core/threadsafecounter.h"
-#include "../neuralnet/nnposgeometry.h"
 #include "../game/board.h"
 #include "../game/boardhistory.h"
 #include "../game/rules.h"
 #include "../neuralnet/nneval.h"
 #include "../neuralnet/nnposgeometry.h"
-#include "../search/searchdiagnostics.h"
 #include "../search/analysisdata.h"
 #include "../search/evalcache.h"
 #include "../search/mutexpool.h"
@@ -51,6 +45,7 @@ struct SubtreeValueBiasTable;
 struct SearchNodeTable;
 struct SearchNodeChildrenReference;
 struct ConstSearchNodeChildrenReference;
+struct VisitCapSnapshot;
 
 //Per-thread state
 struct SearchThread {
@@ -65,8 +60,6 @@ struct SearchThread {
 
   //Tracks whether this thread did something that "should" be counted as a playout
   //for the purpose of playout limits
-  //Scratch space for choosing a root focus move by weight.
-  std::vector<double> rootFocusCumWeightsBuf;
   bool shouldCountPlayout;
 
   Rand rand;
@@ -98,11 +91,6 @@ struct Search {
 
   Player rootPla;
   Board rootBoard;
-  //Hash of the identity of the neural nets this search evaluates with, folded into the eval cache key so that
-  //cached search results are not shared across different models. The eval cache outlives a Search::setNNEval
-  //swap and, in the analysis engine, is shared by every bot, so without this term a result computed by one
-  //model could be served to a search running a different one. Recomputed at the start of each search.
-  Hash128 evalCacheModelHash;
   BoardHistory rootHistory;
   Hash128 rootGraphHash;
   //Hash of the search params, folded into the eval cache key so that cached search results are not shared
@@ -112,31 +100,8 @@ struct Search {
   //Hash of the identity of the neural nets this search evaluates with, folded into the eval cache key so that
   //cached search results are not shared across different models. The eval cache outlives a Search::setNNEval
   //swap and, in the analysis engine, is shared by every bot, so without this term a result computed by one
-  //External user-specified moves at the root that should receive extra search. With probability prob, each playout
-  //from the root is redirected into one of these moves as a weightless visit, which does not count as a visit of the
-  //root or contribute to the root's value, and does not count toward visit or playout limits. The move is chosen at
-  //random with probability proportional to its weight. Weights are parallel to moves.
-  //prob is capped at MAX_ROOT_FOCUS_PROB so that visit and playout limits are still reached.
-  struct FocusMoves {
-    std::vector<Loc> moves;
-    std::vector<double> weights;
-    double prob;
-  };
-  static constexpr double MAX_ROOT_FOCUS_PROB = 0.99;
-  static constexpr double MAX_ROOT_FOCUS_WEIGHT = 1e30;
-  //Null if no focus is active. May be replaced at any time, including while a search is running. Search threads
-  //load it once per playout at the root. A replaced struct is kept in rootFocusToCleanUp and only freed at the end
-  //of a search or on destruction, so that a thread that loaded the old pointer can keep using it.
-  std::atomic<FocusMoves*> rootFocus;
-  std::mutex rootFocusCleanupMutex;
-  std::vector<FocusMoves*> rootFocusToCleanUp;
-
   //model could be served to a search running a different one. Recomputed at the start of each search.
   Hash128 evalCacheModelHash;
-  //For each location, the location that the search actually explores for a move there at the root. Equal to the
-  //location itself unless rootSymDupLoc masks it, in which case it is the unmasked equivalent copy, or NULL_LOC
-  //if there is none. Recomputed at the start of each search.
-  Loc rootSymRepresentativeLoc[Board::MAX_ARR_SIZE];
   Loc rootHintLoc;
 
   //External user-specified moves that are illegal or that should be nontrivially searched, and the number of turns for which they should
@@ -152,21 +117,7 @@ struct Search {
   std::vector<int> rootSymmetries;
   std::vector<int> rootPruneOnlySymmetries;
 
-  // Whether the current request needs independently retained root policy-head evidence.
-  bool captureRootPolicyHeads;
   //Strictly pass-alive areas in the root board position
-  //Which of nnEvaluator's attached cache contexts this search's evaluations are earned by.
-  //Carried rather than derived: only the request knows which context it is studying, and only
-  //the boundary that read the request could refuse an unknown one. Defaults to
-  //NoAttributableContext, which is what every caller that never sets it leaves it as, and is
-  //exactly the behaviour before this field existed.
-  //
-  //It is deliberately NOT part of SearchParams. SearchParams is hashed into the eval-cache key
-  //(SearchParams::getHash), and a cache context is a bookkeeping tag that changes nothing a
-  //search computes -- folding it in would split the eval cache along a term with no effect on
-  //any result, which is a cache miss bought for nothing.
-  NNCacheAttribution cacheAttribution;
-
   Color* rootSafeArea;
   //Used to center for dynamic scorevalue
   double recentScoreCenter;
@@ -197,50 +148,29 @@ struct Search {
   uint32_t searchNodeAge;
   Player plaThatSearchIsFor;
   Player plaThatSearchIsForLastSearch;
+  //Visit cap per player that the current tree was searched with, 0 if none. Resolved at the start of each search,
+  //and the tree is cleared if they change.
+  int64_t visitCapForBlack;
+  int64_t visitCapForWhite;
   int64_t lastSearchNumPlayouts;
   double effectiveSearchTimeCarriedOver; //Effective search time carried over from previous moves due to ponder/tree reuse
 
   std::string randSeed;
 
   //Contains all koHashes of positions/situations up to and including the root
+  KoHashTable* rootKoHashTable;
+
+  //Precomputed distribution for downweighting child values based on their values
   DistributionTable* valueWeightDistribution;
 
-  // Derived from the root board and the evaluator, constant for the duration of a search
-  //================================================================================================================
-
-  //The board <-> policy-vector mapping for this search. Owns the board size and the net's spatial
-  //extent as one fact, so a call site names the geometry rather than restating four ints, and the
-  //mapping is a table lookup rather than an integer division per call. Rebuilt by
-  //updateNNPosGeometry() whenever the root board or the evaluator changes; beginSearch checks it
-  //against the live sources so a writer that forgets cannot silently mis-index the policy vector.
-  NNPosGeometry nnPosGeometry;
-
-  //================================================================================================================
   //Precomputed Fancymath::normToTApprox values, for a fixed Z
   double normToTApproxZ;
   std::vector<double> normToTApproxTable;
 
   //Pattern bonuses are currently only looked up for shapes completed by the player who the search is for.
-
-  // Event-driven reporting for visit-target analysis. The root node remains the authoritative
-  // visit counter; this threshold and condition variable only wake the reporting worker when
-  // that counter reaches the next requested target. Disabled for ordinary searches.
-  std::atomic<int64_t> rootVisitNotificationThreshold;
-  mutable std::mutex rootVisitNotificationMutex;
-  mutable std::condition_variable rootVisitNotificationCv;
   //Implicitly these utility adjustments "assume" the opponent likes the negative of our adjustments.
   PatternBonusTable* patternBonusTable;
   std::unique_ptr<PatternBonusTable> externalPatternBonusTable;
-  //Root-only cache of pow(nnPolicyProb,1/(4*searchParams.wideRootNoise+1)) for the whole root policy
-  //array, keyed by the array pointer it was built from (see maybeApplyWideRootNoise). Rebuilt at most
-  //once per search generation, by the single thread that wins the nodeAge race in
-  //maybeRecomputeExistingNNOutput; the key is compared with acquire/release ordering so a reader either
-  //sees a fully-populated table or (rare: before the winner publishes it, or right after beginSearch
-  //resets the key) falls back to computing pow directly - both give the identical byte-for-byte result,
-  //so correctness never depends on which happens, only performance does.
-  std::vector<float> wideRootNoiseAdjPolicyProbs;
-  std::atomic<const float*> wideRootNoiseAdjPolicyProbsSrc;
-
 
   std::shared_ptr<EvalCacheTable> evalCache;
 
@@ -293,17 +223,11 @@ struct Search {
 
   //Thread pool
   int numThreadsSpawned;
-  //The neural net's spatial extent and the resulting policy vector length for this search.
-  inline int getNNXLen() const { return nnPosGeometry.getNNXLen(); }
-  inline int getNNYLen() const { return nnPosGeometry.getNNYLen(); }
-  inline int getPolicySize() const { return nnPosGeometry.getPolicySize(); }
-
   std::thread* threads;
-  inline int getPos(Loc moveLoc) const { return nnPosGeometry.locToPos(moveLoc); }
+  ThreadSafeQueue<std::function<void(int)>*>* threadTasks;
   ThreadSafeCounter* threadTasksRemaining;
 
   //Occasionally we may need to swap out an NNOutput from a node mid-search.
-  void setCaptureRootPolicyHeads(bool enabled);
   //However, to prevent access-after-delete races, this vector collects them after a thread exits, and is cleaned up
   //very lazily only when a new search begins or the search is cleared.
   std::mutex oldNNOutputsToCleanUpMutex;
@@ -311,21 +235,10 @@ struct Search {
 
   //================================================================================================================
   // Constructors and Destructors
-  //Does not clear search. Pass empty vectors to cancel any focus. Weights must be parallel to moves and positive.
-  //Unlike the other setters, this is safe to call at any time, including concurrently with a running search,
-  //and takes effect for subsequent playouts of that search.
-  void setRootFocus(const std::vector<Loc>& moves, const std::vector<double>& weights, double prob);
   // search.cpp
   //================================================================================================================
 
   //Note - randSeed controls a few things in the search, but a lot of the randomness actually comes from
-  //Which attached cache context this search's evaluations are earned by. The attribution must
-  //have been resolved against THIS search's nnEvaluator; spending one resolved against another
-  //model's cache is refused at the set path rather than filing the entry under whichever
-  //context sits at the same position there.
-  //Does not clear the search: attribution is bookkeeping about what a search earns and changes
-  //nothing about what it computes, so there is nothing computed under the old value to discard.
-  void setCacheAttribution(const NNCacheAttribution& attribution);
   //random symmetries of the neural net evaluations, see nneval.h
   Search(
     const SearchParams& params,
@@ -338,26 +251,6 @@ struct Search {
     NNEvaluator* nnEval,
     NNEvaluator* humanEval,
     Logger* logger,
-  //The one writer of nnPosGeometry. Every setter that changes the root board or the evaluator
-  //calls this, so the cached mapping is never derived from a geometry that has moved on.
-  void updateNNPosGeometry();
-
-  //The single home of the eval cache's addressing contract. An eval cache table can outlive a params change
-  //and a model swap, and in the analysis engine one table is shared by every bot, so a cached search result is
-  //addressed by all three things it depends on: the position, the params that produced it, and the models that
-  //evaluated it. Public and static because that contract is shared by every holder of a table, not private to
-  //one Search.
-  static Hash128 getEvalCacheKey(Hash128 graphHash, Hash128 paramsHash, Hash128 modelHash) {
-    return graphHash ^ paramsHash ^ modelHash;
-  }
-  //The model term of that key, derived from the internal model names, which are the identities this engine
-  //keys models by. The composition is length-prefixed so that no pair of names can be confused for another
-  //pair. An absent human model is nullopt, which is distinct from a human model whose name is the empty string.
-  static Hash128 getEvalCacheModelHash(
-    const std::string& modelInternalName,
-    const std::optional<std::string>& humanModelInternalName
-  );
-
     const std::string& randSeed
   );
   ~Search();
@@ -379,6 +272,12 @@ struct Search {
   const BoardHistory& getRootHist() const;
   Player getRootPla() const;
   Player getPlayoutDoublingAdvantagePla() const;
+  //The player capped by visitCapContempt, empty if there is no cap.
+  Player getVisitCappedPla() const;
+  //Visit cap in effect for nodes where pla is to move, as of the most recent search begun, 0 if none.
+  inline int64_t getVisitCap(Player pla) const {
+    return pla == P_BLACK ? visitCapForBlack : pla == P_WHITE ? visitCapForWhite : 0;
+  }
 
   //The neural net's spatial extent and the resulting policy vector length for this search.
   inline int getNNXLen() const { return nnPosGeometry.getNNXLen(); }
@@ -455,13 +354,6 @@ struct Search {
   bool makeMove(Loc moveLoc, Player movePla);
   bool makeMove(Loc moveLoc, Player movePla, bool preventEncore);
 
-
-  // Event-driven root visit notification used by AsyncBot's visit-target callback worker.
-  // A non-positive threshold disables notifications. Each positive threshold is one-shot;
-  // setting it also checks the current root count, covering a reused root already beyond it.
-  void setRootVisitNotificationThreshold(int64_t threshold);
-  bool waitForRootVisitThreshold(int64_t threshold, const std::atomic<bool>& shouldStop) const;
-  void wakeRootVisitWaiters() const;
   //isLegalTolerant also specially handles players moving multiple times in a row.
   bool isLegalTolerant(Loc moveLoc, Player movePla) const;
   bool isLegalStrict(Loc moveLoc, Player movePla) const;
@@ -480,12 +372,10 @@ struct Search {
     const std::function<void()>* searchBegun, //If not null, will be called once search has begun and tree inspection is safe
     std::function<bool()>* shouldStopEarly, //If not null and returns true, search will stop soon after
     bool pondering,
-    std::vector<AnalysisData>& buf, int minMovesToTryToGet, bool includeWeightFactors, int maxPVDepth,
-    bool duplicateForSymmetries, bool includeSelectionBreakdown = false
+    const TimeControls& tc,
     double searchFactor
   );
-    const SearchNode& node, std::vector<AnalysisData>& buf, int minMovesToTryToGet, bool includeWeightFactors,
-    int maxPVDepth, bool duplicateForSymmetries, bool includeSelectionBreakdown = false
+
   //Without performing a whole search, recompute the root nn output for any root-level parameters.
   void maybeRecomputeRootNNOutput();
 
@@ -540,8 +430,7 @@ struct Search {
   const SearchNode* getRootNode() const;
   const SearchNode* getChildForMove(const SearchNode* node, Loc moveLoc) const;
 
-    nlohmann::json& ret,
-    const AnalysisDiagnosticsOptions* diagnosticsOptions = NULL
+  //Same, but based only on the single raw neural net evaluation.
   bool getRootRawNNValues(ReportedSearchValues& values) const;
   ReportedSearchValues getRootRawNNValuesRequireSuccess() const;
   bool getNodeRawNNValues(const SearchNode& node, ReportedSearchValues& values) const;
@@ -550,13 +439,9 @@ struct Search {
   int64_t getRootVisits() const;
 
   // Event-driven root visit notification used by AsyncBot's visit-target callback worker.
-  void notifyRootVisitThresholdIfReached(int64_t observedRootVisits);
-
   // A non-positive threshold disables notifications. Each positive threshold is one-shot;
   // setting it also checks the current root count, covering a reused root already beyond it.
   void setRootVisitNotificationThreshold(int64_t threshold);
-  //Above any other selection value, including the forced 1e20 values used for rootHintLoc and rootDesiredPerChildVisitsCoeff.
-  static constexpr double ROOT_FOCUS_SELECTION_VALUE = 1e30;
   bool waitForRootVisitThreshold(int64_t threshold, const std::atomic<bool>& shouldStop) const;
   void wakeRootVisitWaiters() const;
   //Get the root node's policy prediction
@@ -587,8 +472,6 @@ struct Search {
 
   //Append the PV from node n onward (not including the move if any that reached node n)
   void appendPV(
-  void computeRootSymRepresentativeLocs();
-  void cleanUpOldRootFocus();
     std::vector<Loc>& buf,
     std::vector<int64_t>& visitsBuf,
     std::vector<int64_t>& edgeVisitsBuf,
@@ -684,14 +567,6 @@ private:
   // searchhelpers.cpp
   //----------------------------------------------------------------------------------------
   bool isAllowedRootMove(Loc moveLoc) const;
-  void maybeApplyWideRootNoise(
-    double& childUtility,
-    float& nnPolicyProb,
-    int movePos,
-    const float* policyProbs,
-    SearchThread* thread,
-    const SearchNode& parent
-  ) const;
   double getPatternBonus(Hash128 patternBonusHash, Player prevMovePla) const;
   double getEndingWhiteScoreBonus(const SearchNode& parent, Loc moveLoc) const;
   bool shouldSuppressPass(const SearchNode* n) const;
@@ -719,8 +594,6 @@ private:
     double& childUtility,
     const double parentUtility,
     const Loc moveLoc,
-    int movePos,
-    const float* policyProbs,
     const float* policyProbs,
     const double thisChildWeight,
     const double totalChildWeight,
@@ -798,10 +671,8 @@ private:
     const SearchNode& parent
   ) const;
   double getExploreSelectionValue(
-  // Key to look up or store a node in the eval cache, for this search's own params and models.
-  Hash128 getEvalCacheKey(Hash128 graphHash) const {
-    return getEvalCacheKey(graphHash, evalCacheParamsHash, evalCacheModelHash);
-  }
+    double exploreScaling,
+    double nnPolicyProb,
     double childWeight,
     double childUtility,
     Player pla
@@ -847,11 +718,14 @@ private:
     const SearchNode& node, Player pla, bool isRoot, double policyProbMassVisited,
     double& parentUtility, double& parentWeightPerVisit, double& parentUtilityStdevFactor
   ) const;
-    double lcbBuf[NNPos::MAX_NN_POLICY_SIZE], double radiusBuf[NNPos::MAX_NN_POLICY_SIZE],
-    std::vector<double>* preLcbValues = NULL,
-    std::vector<double>* postLcbValues = NULL,
-    std::vector<bool>* lcbEligible = NULL,
-    std::vector<bool>* lcbAdjustmentApplied = NULL
+
+  void selectChildToMatchVisitCapSnapshot(
+    const VisitCapSnapshot& snapshot, ConstSearchNodeChildrenReference children,
+    const float* policyProbs, double parentWeightPerVisit, bool countEdgeVisit,
+    bool focusPlayout, Loc focusTarget,
+    int& numChildrenFound, int& bestChildIdx, Loc& bestChildMoveLoc
+  ) const;
+
   void selectBestChildToDescend(
     SearchThread& thread, const SearchNode& node, SearchNodeState nodeState,
     int& numChildrenFound, int& bestChildIdx, Loc& bestChildMoveLoc, bool& countEdgeVisit,
@@ -934,6 +808,7 @@ private:
   //with the human net's own resolution, which may differ from the modes the search is using.
   MiscNNInputParams paramsForHumanEvaluator(const MiscNNInputParams& nnInputParams) const;
   void computeRootValues(); // Helper for begin search
+  void applyVisitCapsForSearch(); // Helper for begin search
   void recursivelyRecomputeStats(SearchNode& node); // Helper for search initialization
   void recursivelyRecordEvalCache(SearchNode& n);
 
@@ -975,7 +850,8 @@ private:
 
   void printTreeHelper(
     std::ostream& out, const SearchNode* node, const PrintTreeOptions& options,
-    std::string& prefix, int64_t origVisits, int depth, const AnalysisData& data, Player perspective
+    std::string& prefix, int64_t origVisits, int depth, const AnalysisData& data, Player perspective,
+    std::unordered_set<const SearchNode*>& graphPath
   ) const;
 
   bool getSharpScoreHelper(
