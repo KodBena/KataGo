@@ -867,6 +867,9 @@ elseif(USE_BACKEND STREQUAL "EIGEN")
     )
 elseif(USE_BACKEND STREQUAL "ONNX")
   message(STATUS "-DUSE_BACKEND=ONNX, using ONNX Runtime backend.")
+  if(BUILD_DISTRIBUTED)
+    message(FATAL_ERROR "BUILD_DISTRIBUTED is not supported with the ONNX backend. Its execution providers and drivers vary widely and can be buggy or unreliable. Use a different backend to contribute to distributed training.")
+  endif()
   set(NEURALNET_BACKEND_SOURCES
     neuralnet/onnxbackend.cpp
     )
@@ -1395,7 +1398,7 @@ elseif(USE_BACKEND STREQUAL "ROCM")
                    HINTS ${CMAKE_PREFIX_PATH} ENV ROCM_PATH ENV HIP_PATH /opt/rocm
                    PATH_SUFFIXES lib lib64)
     endif()
-    
+
     if(NOT HIP_INCLUDE_DIR OR NOT HIP_RUNTIME_LIB)
       if(WIN32)
         message(FATAL_ERROR "HIP headers or runtime NOT found; install HIP SDK for Windows or set CMAKE_PREFIX_PATH to HIP SDK installation path.")
@@ -1422,7 +1425,7 @@ elseif(USE_BACKEND STREQUAL "ROCM")
         else()
           set(_lib_names MIOpen)
         endif()
-        find_library(${_pkg}_LIB 
+        find_library(${_pkg}_LIB
                      NAMES ${_lib_names}
                      HINTS ${CMAKE_PREFIX_PATH} ENV HIP_PATH ENV ROCM_PATH
                      PATH_SUFFIXES lib bin)
@@ -1439,7 +1442,7 @@ elseif(USE_BACKEND STREQUAL "ROCM")
                      HINTS ${CMAKE_PREFIX_PATH} ENV ROCM_PATH ENV HIP_PATH /opt/rocm
                      PATH_SUFFIXES lib lib64)
       endif()
-      
+
       if(${_pkg}_LIB)
         add_library(roc::${_pkg} UNKNOWN IMPORTED)
         set_target_properties(roc::${_pkg} PROPERTIES
@@ -1465,7 +1468,7 @@ elseif(USE_BACKEND STREQUAL "ROCM")
   else()
     message(FATAL_ERROR "Neither 'MIOpen' nor 'roc::miopen' imported target exists after find_package + fallback. This is a bug in the ROCM backend detection logic in cpp/CMakeLists.txt.")
   endif()
-  
+
   target_link_libraries(katago
     hip::device          # HIP runtime & kernel offload
     roc::hipblas         # BLAS
