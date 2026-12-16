@@ -442,7 +442,7 @@ bool Search::getPlaySelectionValues(
           humanProb = 0.0;
 
         shiftedPolicy[moveLoc] = humanProb;
-        selfUtilities[moveLoc] = (rootPla == P_WHITE ? 1 : -1) * child->stats.utilityAvg.load(std::memory_order_acquire);
+        selfUtilities[moveLoc] = (node.nextPla == P_WHITE ? 1 : -1) * child->stats.utilityAvg.load(std::memory_order_acquire);
         selfUtilityMax = std::max(selfUtilityMax, selfUtilities[moveLoc]);
         selfUtilitySum += selfUtilities[moveLoc];
       }
@@ -1106,6 +1106,8 @@ void Search::getAnalysisData(
     // No play selection values - then fill with values consistent with all 0 visits.
     // We want it to be possible to get analysis data even when all visits are weightless.
     if(!gotPlaySelectionValues) {
+      scratchLocs.clear();
+      scratchValues.clear();
       for(int i = 0; i<numChildren; i++) {
         scratchLocs.push_back(childrenMoveLocs[i]);
         scratchValues.push_back(0.0);
@@ -1162,8 +1164,9 @@ void Search::getAnalysisData(
   double parentUtility;
   double parentWeightPerVisit;
   double parentUtilityStdevFactor;
+  const bool isRoot = &node == rootNode;
   double fpuValue = getFpuValueForChildrenAssumeVisited(
-    node, node.nextPla, true, policyProbMassVisited,
+    node, node.nextPla, isRoot, policyProbMassVisited,
     parentUtility, parentWeightPerVisit, parentUtilityStdevFactor
   );
 
@@ -1882,6 +1885,8 @@ vector<double> Search::getAverageTreeOwnership(const SearchNode* node) const {
 std::pair<vector<double>,vector<double>> Search::getAverageAndStandardDeviationTreeOwnership(const SearchNode* node) const {
   if(node == NULL)
     node = rootNode;
+  if(!alwaysIncludeOwnerMap)
+    throw StringError("Called Search::getAverageAndStandardDeviationTreeOwnership when alwaysIncludeOwnerMap is false");
   const int nnArea = getNNXLen()*getNNYLen();
   vector<double> average(nnArea,0.0);
   vector<double> stdev(nnArea,0.0);

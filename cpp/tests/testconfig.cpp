@@ -9,6 +9,7 @@
 #include "../command/commandline.h"
 #include "../search/searchparams.h"
 #include "../command/analysisdiagnostics.h"
+#include "../program/setup.h"
 
 #include "../distributed/client.h"
 
@@ -650,6 +651,80 @@ void Tests::runConfigTests(const vector<string>& args) {
 
     cout << "Config overriding from command line OK\n";
   }
+
+  //Loading models for several config indices, such as the bots of a match.
+  {
+    Logger logger(nullptr,false,false);
+    Rand seedRand("testconfig");
+    //Indices 0 and 2 share a model file, index 3 is unused.
+    const vector<string> files = {"modelA", "modelB", "modelA", ""};
+    auto load = [&](ConfigParser& c) {
+      return Setup::initializeNNEvaluators(
+        files, files, {}, c, logger, seedRand, 1, 19, 19,
+        Setup::MaxBatchSizeRequest::fromConcurrency(), false, false, Setup::SETUP_FOR_OTHER
+      );
+    };
+    const std::map<string,string> baseKvs = {
+      {"debugSkipNeuralNet","true"}, {"nnCacheSizePowerOfTwo","10"}, {"nnMutexPoolSizePowerOfTwo","4"}
+    };
+    auto withKvs = [&](const std::map<string,string>& kvs) {
+      std::map<string,string> all = baseKvs;
+      for(const auto& kv: kvs)
+        all[kv.first] = kv.second;
+      return all;
+    };
+
+    {
+      ConfigParser cfg(withKvs({
+        {"maxBoardSizeForNNBuffer0","13"}, {"maxBoardSizeForNNBuffer1","9"}, {"maxBoardSizeForNNBuffer2","13"}, {"maxBoardSizeForNNBuffer3","7"}
+      }));
+      Setup::LoadedNNEvaluators nnEvals = load(cfg);
+      testAssert(nnEvals.distinct.size() == 2);
+      testAssert(nnEvals.byIdx.size() == 4);
+      testAssert(nnEvals.byIdx[0] == nnEvals.distinct[0]);
+      testAssert(nnEvals.byIdx[1] == nnEvals.distinct[1]);
+      testAssert(nnEvals.byIdx[2] == nnEvals.distinct[0]);
+      testAssert(nnEvals.byIdx[3] == NULL);
+      testAssert(nnEvals.distinct[0]->getNNXLen() == 13);
+      testAssert(nnEvals.distinct[1]->getNNXLen() == 9);
+      testAssert(cfg.unusedKeys().size() == 0);
+      for(NNEvaluator* nnEval: nnEvals.distinct)
+        delete nnEval;
+    }
+
+    auto throwsError = [&](const std::map<string,string>& kvs) {
+      ConfigParser cfg(withKvs(kvs));
+      try {
+        Setup::LoadedNNEvaluators nnEvals = load(cfg);
+        for(NNEvaluator* nnEval: nnEvals.distinct)
+          delete nnEval;
+      }
+      catch(const StringError&) {
+        return true;
+      }
+      return false;
+    };
+    //A lower-priority key that is overridden is not checked or read, so it is still reported as unused.
+    {
+      ConfigParser cfg(withKvs({
+        {"deviceToUseModel0","0"}, {"deviceToUseModel1","0"}, {"deviceToUseModel2","0"}, {"gpuToUseModel0","0"}
+      }));
+      Setup::LoadedNNEvaluators nnEvals = load(cfg);
+      testAssert(cfg.unusedKeys() == vector<string>({"gpuToUseModel0"}));
+      for(NNEvaluator* nnEval: nnEvals.distinct)
+        delete nnEval;
+    }
+
+    //Set for some used indices but not all
+    testAssert(throwsError({{"nnRandSeed0","a"}, {"nnRandSeed1","b"}}));
+    testAssert(throwsError({{"gpuToUseModel0Thread0","0"}, {"gpuToUseModel1Thread0","0"}}));
+    //Different values for indices sharing a model file
+    testAssert(throwsError({{"nnRandSeed0","a"}, {"nnRandSeed1","b"}, {"nnRandSeed2","c"}}));
+    testAssert(!throwsError({{"nnRandSeed0","a"}, {"nnRandSeed1","b"}, {"nnRandSeed2","a"}}));
+    //Not set for the unused index is fine
+    testAssert(!throwsError({{"useFP16-0","false"}, {"useFP16-1","true"}, {"useFP16-2","false"}}));
+    cout << "Config per-model keys for multiple models OK\n";
+  }
 }
 
 void Tests::runParseAllConfigsTest() {
@@ -685,7 +760,7 @@ void Tests::runTaskParsingTests() {
             "name": "katatest",
             "url": "https://example.com/run/info"
         },
-        "config": "maxVisits = 800\nstartPosesPolicyInitAreaProp=0.0\nkoRules = SIMPLE,POSITIONAL,SITUATIONAL\nscoringRules = AREA,TERRITORY\nnumSearchThreads=1\nearlyForkGameProb = 0.04\nearlyForkGameExpectedMoveProp = 0.025\nforkGameProb = 0.01\nforkGameMinChoices = 3\nearlyForkGameMaxChoices = 12\nforkGameMaxChoices = 36\nsekiForkHackProb = 0.02\n\ninitGamesWithPolicy = true\npolicyInitAreaProp = 0.04\ncompensateAfterPolicyInitProb = 0.2\nsidePositionProb = 0.020\n\ncheapSearchProb = 0.75\ncheapSearchVisits = 100\ncheapSearchTargetWeight = 0.0\n\nreduceVisits = true\nreduceVisitsThreshold = 0.9\nreduceVisitsThresholdLookback = 3\nreducedVisitsMin = 100\nreducedVisitsWeight = 0.1\n\nhandicapAsymmetricPlayoutProb = 0.5\nnormalAsymmetricPlayoutProb = 0.01\nmaxAsymmetricRatio = 8.0\nminAsymmetricCompensateKomiProb = 0.4\n\npolicySurpriseDataWeight = 0.5\nvalueSurpriseDataWeight = 0.1\n\nestimateLeadProb = 0.05\nswitchNetsMidGame = true\nfancyKomiVarying = true\n\n",
+        "config": "maxVisits = 800\nstartPosesPolicyInitAreaProp=0.0\nkoRules = SIMPLE,POSITIONAL,SITUATIONAL\nscoringRules = AREA,TERRITORY\nnumSearchThreads=1\nearlyForkGameProb = 0.04\nearlyForkGameExpectedMoveProp = 0.025\nforkGameProb = 0.01\nforkGameMinChoices = 3\nearlyForkGameMaxChoices = 12\nforkGameMaxChoices = 36\nsekiForkHackProb = 0.02\n\ninitGamesWithPolicy = true\npolicyInitAreaProp = 0.04\ncompensateAfterPolicyInitProb = 0.2\nsidePositionProb = 0.020\n\ncheapSearchProb = 0.75\ncheapSearchVisits = 100\ncheapSearchTargetWeight = 0.0\n\nreduceVisits = true\nreduceVisitsThreshold = 0.9\nreduceVisitsThresholdLookback = 3\nreducedVisitsMin = 100\nreducedVisitsWeight = 0.1\n\nhandicapAsymmetricPlayoutProb = 0.5\nnormalAsymmetricPlayoutProb = 0.01\nmaxAsymmetricRatio = 8.0\nminAsymmetricCompensateKomiProb = 0.4\n\npolicySurpriseDataWeight = 0.5\nvalueSurpriseDataWeight = 0.1\n\nestimateLeadProb = 0.05\nswitchNetsMidGame = true\nfancyKomiVarying = true\n\nbSizes = 9,19\nbSizeRelProbs = 1,1\nlogSearchInfo = false\nlogMoves = false\nmaxMovesPerGame = 1600\ntaxRules = NONE,SEKI\nmultiStoneSuicideLegals = false,true\nhasButtons = false,true\nkomiAuto = True\n",
         "start_poses": [
             {
                 "board": "........./.XX....../..OO.X.O./.O...XX../X.XXXOXX./.XXOOOOO./.OOXXO.../...O...../........./",
@@ -714,7 +789,7 @@ void Tests::runTaskParsingTests() {
     testAssert(task.taskGroup == "test_network");
     testAssert(task.runName == "katatest");
     testAssert(task.runInfoUrl == "https://example.com/run/info");
-    testAssert(task.config == "maxVisits = 800\nstartPosesPolicyInitAreaProp=0.0\nkoRules = SIMPLE,POSITIONAL,SITUATIONAL\nscoringRules = AREA,TERRITORY\nnumSearchThreads=1\nearlyForkGameProb = 0.04\nearlyForkGameExpectedMoveProp = 0.025\nforkGameProb = 0.01\nforkGameMinChoices = 3\nearlyForkGameMaxChoices = 12\nforkGameMaxChoices = 36\nsekiForkHackProb = 0.02\n\ninitGamesWithPolicy = true\npolicyInitAreaProp = 0.04\ncompensateAfterPolicyInitProb = 0.2\nsidePositionProb = 0.020\n\ncheapSearchProb = 0.75\ncheapSearchVisits = 100\ncheapSearchTargetWeight = 0.0\n\nreduceVisits = true\nreduceVisitsThreshold = 0.9\nreduceVisitsThresholdLookback = 3\nreducedVisitsMin = 100\nreducedVisitsWeight = 0.1\n\nhandicapAsymmetricPlayoutProb = 0.5\nnormalAsymmetricPlayoutProb = 0.01\nmaxAsymmetricRatio = 8.0\nminAsymmetricCompensateKomiProb = 0.4\n\npolicySurpriseDataWeight = 0.5\nvalueSurpriseDataWeight = 0.1\n\nestimateLeadProb = 0.05\nswitchNetsMidGame = true\nfancyKomiVarying = true\n\n");
+    testAssert(task.config == "maxVisits = 800\nstartPosesPolicyInitAreaProp=0.0\nkoRules = SIMPLE,POSITIONAL,SITUATIONAL\nscoringRules = AREA,TERRITORY\nnumSearchThreads=1\nearlyForkGameProb = 0.04\nearlyForkGameExpectedMoveProp = 0.025\nforkGameProb = 0.01\nforkGameMinChoices = 3\nearlyForkGameMaxChoices = 12\nforkGameMaxChoices = 36\nsekiForkHackProb = 0.02\n\ninitGamesWithPolicy = true\npolicyInitAreaProp = 0.04\ncompensateAfterPolicyInitProb = 0.2\nsidePositionProb = 0.020\n\ncheapSearchProb = 0.75\ncheapSearchVisits = 100\ncheapSearchTargetWeight = 0.0\n\nreduceVisits = true\nreduceVisitsThreshold = 0.9\nreduceVisitsThresholdLookback = 3\nreducedVisitsMin = 100\nreducedVisitsWeight = 0.1\n\nhandicapAsymmetricPlayoutProb = 0.5\nnormalAsymmetricPlayoutProb = 0.01\nmaxAsymmetricRatio = 8.0\nminAsymmetricCompensateKomiProb = 0.4\n\npolicySurpriseDataWeight = 0.5\nvalueSurpriseDataWeight = 0.1\n\nestimateLeadProb = 0.05\nswitchNetsMidGame = true\nfancyKomiVarying = true\n\nbSizes = 9,19\nbSizeRelProbs = 1,1\nlogSearchInfo = false\nlogMoves = false\nmaxMovesPerGame = 1600\ntaxRules = NONE,SEKI\nmultiStoneSuicideLegals = false,true\nhasButtons = false,true\nkomiAuto = True\n");
 
     testAssert(task.modelBlack.name == "test_network");
     testAssert(task.modelBlack.infoUrl == "https://example.com/network/info");
@@ -779,6 +854,33 @@ void Tests::runTaskParsingTests() {
       testAssert(taskCfg.getString("scoringRules") == "AREA,TERRITORY");
       testAssert(taskCfg.getDouble("startPosesPolicyInitAreaProp") == 0.0);
       testAssert(taskCfg.getInt("maxVisits") == 800);
+    }
+
+    //A task with an invalid override or an invalid start position weight fails to parse.
+    auto parseFails = [&](const json& badResponse) {
+      Client::Task badTask;
+      try {
+        Client::Connection::parseTask(badTask, badResponse);
+      }
+      catch(const StringError&) {
+        return true;
+      }
+      return false;
+    };
+    {
+      json badResponse = response;
+      badResponse["overrides"][1] = "komiStdev=abc";
+      testAssert(parseFails(badResponse));
+    }
+    {
+      json badResponse = response;
+      badResponse["start_poses"][0]["trainingWeight"] = 0.0;
+      testAssert(parseFails(badResponse));
+    }
+    {
+      json badResponse = response;
+      badResponse["start_poses"][0]["weight"] = -1.0;
+      testAssert(parseFails(badResponse));
     }
 
     std::cout << "All task parsing tests passed!" << std::endl;

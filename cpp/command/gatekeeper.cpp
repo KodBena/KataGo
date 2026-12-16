@@ -105,7 +105,7 @@ namespace {
 
       //Initialize object for randomly pairing bots. Actually since this is only selfplay, this only
       //ever gives is the trivial base-vs-candidate pairing, but we use it also for keeping the game count and some logging.
-      int64_t numGamesTotal = cfg.getInt64("numGamesPerGating",0,((int64_t)1) << 24);
+      int64_t numGamesTotal = cfg.getInt64("numGamesPerGating",1,((int64_t)1) << 24);
       matchPairer = new MatchPairer(
         cfg,
         2,
@@ -135,7 +135,7 @@ namespace {
         double whitePoints;
         double blackPoints;
         if(data->endHist.isGameFinished && data->endHist.isNoResult) {
-          whitePoints = drawEquivalentWinsForWhite;
+          whitePoints = 0.5 * noResultUtilityForWhite + 0.5;
           blackPoints = 1.0 - whitePoints;
           logger.write("Game " + Global::intToString(numGamesTallied) + ": noresult");
         }
@@ -159,7 +159,7 @@ namespace {
             logger.write("Game " + Global::intToString(numGamesTallied) + ": winner white " + data->wName + " " + oresult.str());
           }
           else {
-            whitePoints = 0.5 * noResultUtilityForWhite + 0.5;
+            whitePoints = drawEquivalentWinsForWhite;
             blackPoints = 1.0 - whitePoints;
             logger.write("Game " + Global::intToString(numGamesTallied) + ": draw " + oresult.str());
           }
@@ -182,11 +182,11 @@ namespace {
         testAssert(numGamesRemaining >= 0);
         if(numGamesRemaining > 0) {
           if(numCandidateWinPoints >= numTotalGames * requiredCandidateWinProp) {
-            logger.write("Candidate has already won enough games, terminating remaning games");
+            logger.write("Candidate has already won enough games, terminating remaining games");
             terminated.store(true);
           }
           else if(numCandidateWinPoints + numGamesRemaining + 1e-10 < numTotalGames * requiredCandidateWinProp) {
-            logger.write("Candidate has already lost too many games, terminating remaning games");
+            logger.write("Candidate has already lost too many games, terminating remaining games");
             terminated.store(true);
           }
         }
@@ -288,6 +288,8 @@ int MainCmds::gatekeeper(const vector<string>& args) {
     rejectedModelsDir = rejectedModelsDirArg.getValue();
     selfplayDir = selfplayDirArg.getValue();
     requiredCandidateWinProp = requiredCandidateWinPropArg.getValue();
+    if(!(requiredCandidateWinProp >= 0.0 && requiredCandidateWinProp <= 1.0))
+      throw StringError("-required-candidate-win-prop must be between 0 and 1");
     noAutoRejectOldModels = noAutoRejectOldModelsArg.getValue();
     quitIfNoNetsToTest = quitIfNoNetsToTestArg.getValue();
 
@@ -425,6 +427,8 @@ int MainCmds::gatekeeper(const vector<string>& args) {
       Setup::SETUP_FOR_OTHER
     );
     logger.write("Loaded accepted neural net " + acceptedModelName + " from: " + acceptedModelFile);
+    Setup::checkNNBufferFitsBoardSize(testNNEval, maxBoardXSizeUsed, maxBoardYSizeUsed);
+    Setup::checkNNBufferFitsBoardSize(acceptedNNEval, maxBoardXSizeUsed, maxBoardYSizeUsed);
 
     string sgfOutputDirThisModel = sgfOutputDir + "/" + testModelName;
     MakeDir::make(sgfOutputDirThisModel);

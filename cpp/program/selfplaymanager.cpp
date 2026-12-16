@@ -216,6 +216,19 @@ bool SelfplayManager::hasModel(const std::string& modelName) const {
   return false;
 }
 
+bool SelfplayManager::makeLatestIfLoaded(const std::string& modelName) {
+  std::lock_guard<std::mutex> lock(managerMutex);
+  for(size_t i = 0; i<modelDatas.size(); i++) {
+    if(modelDatas[i]->modelName == modelName) {
+      ModelData* foundData = modelDatas[i];
+      modelDatas.erase(modelDatas.begin()+i);
+      modelDatas.push_back(foundData);
+      maybeAutoCleanupAlreadyLocked();
+      return true;
+    }
+  }
+  return false;
+}
 
 NNEvaluator* SelfplayManager::acquireModelAlreadyLocked(ModelData* foundData) {
   foundData->acquireCount += 1;
@@ -360,7 +373,10 @@ void SelfplayManager::runDataWriteLoopImpl(ModelData* modelData) {
   while(true) {
     size_t size = modelData->finishedGameQueue.size();
     if(size > maxDataQueueSize / 2 && logger != NULL)
-      logger->write(Global::strprintf("WARNING: Struggling to keep up writing data, %d games enqueued out of %d max",size,maxDataQueueSize));
+      logger->write(
+        "WARNING: Struggling to keep up writing data, " + Global::uint64ToString(size) + " games enqueued out of " +
+        Global::intToString(maxDataQueueSize) + " max"
+      );
 
     FinishedGameData* gameData;
     bool suc = modelData->finishedGameQueue.waitPop(gameData);

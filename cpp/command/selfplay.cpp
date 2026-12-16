@@ -120,6 +120,12 @@ int MainCmds::selfplay(const vector<string>& args) {
   const int minBoardYSizeUsed = gameRunner->getGameInitializer()->getMinBoardYSize();
   const int maxBoardXSizeUsed = gameRunner->getGameInitializer()->getMaxBoardXSize();
   const int maxBoardYSizeUsed = gameRunner->getGameInitializer()->getMaxBoardYSize();
+  if(dataBoardLen < maxBoardXSizeUsed || dataBoardLen < maxBoardYSizeUsed)
+    throw StringError(
+      "dataBoardLen " + Global::intToString(dataBoardLen) + " is smaller than the largest board size " +
+      Global::intToString(maxBoardXSizeUsed) + "x" + Global::intToString(maxBoardYSizeUsed) +
+      " in bSizes, start positions, or hint positions"
+    );
 
   Setup::initializeSession(cfg);
 
@@ -158,20 +164,16 @@ int MainCmds::selfplay(const vector<string>& args) {
       return false;
     }
 
+    //An older model can become the newest file again, such as when the newest model is removed. If it is still
+    //loaded because games are still using it, switch back to it rather than loading it a second time.
+    if(manager->makeLatestIfLoaded(modelName)) {
+      logger.write("Switching back to already-loaded neural net " + modelName);
+      return true;
+    }
+
     logger.write("Found new neural net " + modelName);
 
-    const int expectedConcurrentEvals = cfg.getInt("numSearchThreads") * numGameThreads;
-    const bool defaultRequireExactNNLen = minBoardXSizeUsed == maxBoardXSizeUsed && minBoardYSizeUsed == maxBoardYSizeUsed;
-    const bool disableFP16 = false;
-    const string expectedSha256 = "";
-
     Rand rand;
-     NNEvaluator* nnEval = Setup::initializeNNEvaluator(
-      modelName,modelFile,expectedSha256,cfg,logger,rand,expectedConcurrentEvals,
-      maxBoardXSizeUsed,maxBoardYSizeUsed,Setup::MaxBatchSizeRequest::requireFromConfig(),defaultRequireExactNNLen,disableFP16,
-      Setup::SETUP_FOR_OTHER
-    );
-    logger.write("Loaded latest neural net " + modelName + " from: " + modelFile);
 
     string modelOutputDir = outputDir + "/" + modelName;
     string sgfOutputDir = modelOutputDir + "/sgfs";
@@ -202,10 +204,27 @@ int MainCmds::selfplay(const vector<string>& args) {
           return false;
         }
         double sleepTime = 10.0 + rand.nextDouble() * 30.0;
-        std::this_thread::sleep_for(std::chrono::duration<double>(sleepTime));
+        ClockTimer sleepTimer;
+        while(sleepTimer.getSeconds() < sleepTime && !shouldStop.load())
+          std::this_thread::sleep_for(std::chrono::duration<double>(0.5));
+        if(shouldStop.load())
+          return false;
         continue;
       }
     }
+
+    const int expectedConcurrentEvals = cfg.getInt("numSearchThreads") * numGameThreads;
+    const bool defaultRequireExactNNLen = minBoardXSizeUsed == maxBoardXSizeUsed && minBoardYSizeUsed == maxBoardYSizeUsed;
+    const bool disableFP16 = false;
+    const string expectedSha256 = "";
+
+     NNEvaluator* nnEval = Setup::initializeNNEvaluator(
+      modelName,modelFile,expectedSha256,cfg,logger,rand,expectedConcurrentEvals,
+      maxBoardXSizeUsed,maxBoardYSizeUsed,Setup::MaxBatchSizeRequest::requireFromConfig(),defaultRequireExactNNLen,disableFP16,
+      Setup::SETUP_FOR_OTHER
+    );
+    logger.write("Loaded latest neural net " + modelName + " from: " + modelFile);
+    Setup::checkNNBufferFitsBoardSize(nnEval, maxBoardXSizeUsed, maxBoardYSizeUsed);
 
     {
       ofstream out;
@@ -232,8 +251,10 @@ int MainCmds::selfplay(const vector<string>& args) {
   //Initialize the initial neural net
   {
     bool success = loadLatestNeuralNetIntoManager(NULL);
+    if(!success && shouldStop.load())
+      throw StringError("Stopped by a signal before the initial neural net was loaded");
     if(!success)
-      throw StringError("Either could not load latest neural net or access/write appopriate directories");
+      throw StringError("Either could not load latest neural net or access/write appropriate directories");
   }
 
   //Check for unused config keys
@@ -241,6 +262,7 @@ int MainCmds::selfplay(const vector<string>& args) {
 
   //Shared across all game loop threads
   std::atomic<int64_t> numGamesStarted(0);
+  std::atomic<int64_t> numGamesFinished(0);
   ForkData* forkData = new ForkData();
   auto gameLoop = [
     &gameRunner,
@@ -248,6 +270,7 @@ int MainCmds::selfplay(const vector<string>& args) {
     &logger,
     switchNetsMidGame,
     &numGamesStarted,
+    &numGamesFinished,
     &forkData,
     maxGamesTotal,
     &baseParams,
@@ -314,8 +337,10 @@ int MainCmds::selfplay(const vector<string>& args) {
       //Or when we run out of total games.
       bool shouldContinue = gameData != NULL;
       //Note that if we've gotten a newNNEval, we're actually pushing the game as data for the new one, rather than the old one!
-      if(gameData != NULL)
+      if(gameData != NULL) {
+        numGamesFinished.fetch_add(1,std::memory_order_acq_rel);
         manager->enqueueDataToWrite(nnEval,gameData);
+      }
 
       manager->release(nnEval);
 
@@ -384,7 +409,7 @@ int MainCmds::selfplay(const vector<string>& args) {
   delete manager;
 
   //Overall self-play totals (per-model NN/data/moves breakdowns are logged above by the manager).
-  logger.write("Total games: " + Global::int64ToString(numGamesStarted.load(std::memory_order_relaxed)));
+  logger.write("Total games: " + Global::int64ToString(numGamesFinished.load(std::memory_order_relaxed)));
   logger.write("Total selfplay runtime (seconds): " + Global::doubleToString(selfplayTimer.getSeconds()));
 
   //Delete and clean up everything else

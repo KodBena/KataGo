@@ -20,7 +20,7 @@ PlaySettings::PlaySettings()
    noResolveTargetWeights(false),
    allowResignation(false),resignThreshold(0.0),resignConsecTurns(1),
    forSelfPlay(false),
-   handicapAsymmetricPlayoutProb(0.0),normalAsymmetricPlayoutProb(0.0),maxAsymmetricRatio(2.0),
+   handicapAsymmetricPlayoutProb(0.0),normalAsymmetricPlayoutProb(0.0),maxAsymmetricRatio(2.0),minAsymmetricCompensateKomiProb(0.0),
    dynamicSelfKomiBonusMin(0.0),
    dynamicSelfKomiBonusMax(0.0),
    dynamicSelfKomiWinLossMin(-1.0),
@@ -105,7 +105,7 @@ PlaySettings PlaySettings::loadForSelfplay(ConfigParser& cfg, bool isDistributed
   playSettings.cheapSearchTargetWeight = cfg.getFloat("cheapSearchTargetWeight",0.0f,1.0f);
   playSettings.reduceVisits = cfg.getBool("reduceVisits");
   playSettings.reduceVisitsThreshold = cfg.getDouble("reduceVisitsThreshold",0.0,0.999999);
-  playSettings.reduceVisitsThresholdLookback = cfg.getInt("reduceVisitsThresholdLookback",0,1000);
+  playSettings.reduceVisitsThresholdLookback = cfg.getInt("reduceVisitsThresholdLookback",1,1000);
   playSettings.reducedVisitsMin = cfg.getInt("reducedVisitsMin",1,10000000);
   playSettings.reducedVisitsWeight = cfg.getFloat("reducedVisitsWeight",0.0f,1.0f);
   playSettings.policySurpriseDataWeight = cfg.getDouble("policySurpriseDataWeight",0.0,1.0);
@@ -130,6 +130,17 @@ PlaySettings PlaySettings::loadForSelfplay(ConfigParser& cfg, bool isDistributed
 
   if(playSettings.policySurpriseDataWeight + playSettings.valueSurpriseDataWeight > 1.0)
     throw StringError("policySurpriseDataWeight + valueSurpriseDataWeight > 1.0");
+
+  //In an asymmetric game, the side without the advantage searches with as little as 2/(maxAsymmetricRatio+1) of the
+  //visits it otherwise would, and self-play requires every search to have at least 5. Check the smallest searches
+  //here rather than failing partway through a run. Full searches use maxVisits, which is not known here.
+  if(playSettings.handicapAsymmetricPlayoutProb > 0.0 || playSettings.normalAsymmetricPlayoutProb > 0.0) {
+    const double minFactor = 2.0 / (playSettings.maxAsymmetricRatio + 1.0);
+    if(playSettings.cheapSearchProb > 0.0 && round(playSettings.cheapSearchVisits * minFactor) < 5)
+      throw StringError("cheapSearchVisits is too small for maxAsymmetricRatio: asymmetric games could search with fewer than 5 visits");
+    if(playSettings.reduceVisits && round(playSettings.reducedVisitsMin * minFactor) < 5)
+      throw StringError("reducedVisitsMin is too small for maxAsymmetricRatio: asymmetric games could search with fewer than 5 visits");
+  }
 
   return playSettings;
 }

@@ -16,7 +16,7 @@ using namespace std;
 //----------------------------------------------------------------------------------------------------------
 
 InitialPosition::InitialPosition()
-  :board(),hist(),pla(C_EMPTY)
+  :board(),hist(),pla(C_EMPTY),isPlainFork(false),isSekiFork(false),isHintFork(false),trainingWeight(1.0)
 {}
 InitialPosition::InitialPosition(const Board& b, const BoardHistory& h, Player p, bool plainFork, bool sekiFork, bool hintFork, double tw)
   :board(b),hist(h),pla(p),isPlainFork(plainFork),isSekiFork(sekiFork),isHintFork(hintFork),trainingWeight(tw)
@@ -342,6 +342,8 @@ void GameInitializer::initShared(ConfigParser& cfg, Logger& logger) {
           string errorMessage;
           if(!tryGetStartPosRules(posSample, Rules(), rulesBuf, encorePhaseBuf, errorMessage))
             throw StringError("Invalid rules, encorePhase, or exactStart in " + files[i] + ": " + errorMessage + "\n" + line);
+          if(!posSample.hasValidWeights(errorMessage))
+            throw StringError("Invalid weight in " + files[i] + ": " + errorMessage + "\n" + line);
           hintPoses.push_back(posSample);
         }
       }
@@ -375,6 +377,13 @@ void GameInitializer::initShared(ConfigParser& cfg, Logger& logger) {
     minBoardYSize = std::min(minBoardYSize, bSize.second);
     maxBoardXSize = std::max(maxBoardXSize, bSize.first);
     maxBoardYSize = std::max(maxBoardYSize, bSize.second);
+  }
+  //Start and hint positions are played at their own board size, which may be outside bSizes.
+  for(const Sgf::PositionSample& pos : startPoses) {
+    minBoardXSize = std::min(minBoardXSize, pos.board.x_size);
+    minBoardYSize = std::min(minBoardYSize, pos.board.y_size);
+    maxBoardXSize = std::max(maxBoardXSize, pos.board.x_size);
+    maxBoardYSize = std::max(maxBoardYSize, pos.board.y_size);
   }
   for(const Sgf::PositionSample& pos : hintPoses) {
     minBoardXSize = std::min(minBoardXSize, pos.board.x_size);
@@ -792,8 +801,10 @@ bool MatchPairer::getMatchup(
     logger.write("Started " + Global::int64ToString(numGamesStartedSoFar) + " games");
   int64_t logNNEvery = logGamesEvery*100 > 1000 ? logGamesEvery*100 : 1000;
   if(numGamesStartedSoFar % logNNEvery == 0) {
+    //Bots may share a neural net, so log each one once.
+    std::set<const NNEvaluator*> logged;
     for(int i = 0; i<nnEvals.size(); i++) {
-      if(nnEvals[i] != NULL) {
+      if(nnEvals[i] != NULL && logged.insert(nnEvals[i]).second) {
         logger.write(nnEvals[i]->getModelFileName());
         logger.write("NN rows: " + Global::int64ToString(nnEvals[i]->numRowsProcessed()));
         logger.write("NN batches: " + Global::int64ToString(nnEvals[i]->numBatchesProcessed()));
@@ -1082,9 +1093,9 @@ static void recordTreePositionsRec(
     return;
 
   //Best child is the one with the largest number of visits, find it
-  int bestChildIdx = 0;
-  int64_t bestChildVisits = 0;
-  for(int i = 1; i<numChildren; i++) {
+  int bestChildIdx = -1;
+  int64_t bestChildVisits = -1;
+  for(int i = 0; i<numChildren; i++) {
     const SearchNode* child = children[i].getIfAllocated();
     while(child->statsLock.test_and_set(std::memory_order_acquire));
     int64_t numVisits = child->stats.visits;
@@ -1328,7 +1339,7 @@ static void runScoreCenterPreSearch(Search* bot, Player pla, const PlaySettings&
      bot->searchParams.maxVisits > 10 && bot->searchParams.maxPlayouts > 10) {
     int64_t oldMaxVisits = bot->searchParams.maxVisits;
     bot->searchParams.maxVisits = 10;
-    bot->runWholeSearchAndGetMove(pla);
+    bot->runWholeSearch(pla);
     bot->searchParams.maxVisits = oldMaxVisits;
   }
 }
@@ -1795,6 +1806,9 @@ FinishedGameData* Play::runGame(
       }
       bool shouldCompensate =
         playSettings.compensateAfterPolicyInitProb > 0.0 && gameRand.nextBool(playSettings.compensateAfterPolicyInitProb);
+      //The only games that reach here with a mode other than normal are handicap, asymmetric, and start position games.
+      //Each of those already decided at setup whether to make komi fair, with its own probability, so keep that decision.
+      //For example, the handicap games that decided not to are the ones that keep black's advantage.
       if(gameData->mode != FinishedGameData::MODE_NORMAL)
         shouldCompensate = extraBlackAndKomi.makeGameFair;
       if(shouldCompensate) {
@@ -1809,6 +1823,7 @@ FinishedGameData* Play::runGame(
   if(
     playSettings.forSelfPlay &&
     !otherGameProps.isHintPos &&
+    !otherGameProps.isHintFork &&
     !otherGameProps.isExactStart &&
     hist.rules.scoringRule == Rules::SCORING_TERRITORY &&
     hist.encorePhase == 0 &&
@@ -1839,7 +1854,6 @@ FinishedGameData* Play::runGame(
 
       gameData->mode = FinishedGameData::MODE_CLEANUP_TRAINING;
       gameData->beganInEncorePhase = encorePhase;
-      gameData->usedInitialPosition = 0;
     }
   }
 
@@ -1972,8 +1986,9 @@ FinishedGameData* Play::runGame(
         }
       }
 
-      //If enabled, also record subtree positions from the search as training positions
-      if(playSettings.recordTreePositions && playSettings.recordTreeTargetWeight > 0.0f) {
+      //If enabled, also record subtree positions from the search as training positions. Not in asymmetric games, since
+      //these positions are written as side positions without playout doubling advantage, but the search used it.
+      if(playSettings.recordTreePositions && playSettings.recordTreeTargetWeight > 0.0f && otherGameProps.playoutDoublingAdvantage == 0.0) {
         if(playSettings.recordTreeTargetWeight > 1.0f)
           throw StringError("playSettings.recordTreeTargetWeight > 1.0f");
 
@@ -2129,7 +2144,8 @@ FinishedGameData* Play::runGame(
     gameData->whiteValueTargetsByTurn.push_back(finalValueTargets);
 
     //If we had a hintloc, then don't trust the first value, it will be corrupted a bit by the forced playouts.
-    //Just copy the next turn's value.
+    //Just copy the next turn's value. With useSearchValueSurprise, the first turn's value surprise is then computed
+    //from this copied value, so unlike every other turn it uses information from a later search.
     if(otherGameProps.hintLoc != Board::NULL_LOC) {
       gameData->whiteValueTargetsByTurn[0] = gameData->whiteValueTargetsByTurn[std::min((size_t)1,gameData->whiteValueTargetsByTurn.size()-1)];
     }
@@ -2553,7 +2569,9 @@ void Play::maybeForkGame(
   if(!earlyFork && !lateFork)
     return;
 
-  //Pick a random move to fork from near the start
+  //Pick a random move to fork from near the start. moveIdx indexes the whole replayed history, which for a game from
+  //a start position or a fork includes the moves before this game began. So forks of such games may branch from
+  //within those earlier moves rather than from this game's own opening.
   int moveIdx;
   if(earlyFork) {
     moveIdx = (int)floor(
@@ -2669,6 +2687,7 @@ void Play::maybeSekiForkGame(
       //Just in case if somehow the game is over now, don't actually do anything
       if(hist.isGameFinished)
         continue;
+      //Like other forks, a seki fork keeps the trainingWeight of the game it came from.
       forkData->addSeki(new InitialPosition(board,hist,pla,false,true,false,finishedGameData->trainingWeight),gameRand);
     }
   }
@@ -2878,8 +2897,7 @@ FinishedGameData* GameRunner::runGame(
     testAssert(finishedGameData->trainingWeight == startPosSample->trainingWeight);
   }
 
-  testAssert(finishedGameData->trainingWeight > 0.0);
-  testAssert(finishedGameData->trainingWeight < 5.0);
+  testAssert(Sgf::PositionSample::isValidTrainingWeight(finishedGameData->trainingWeight));
 
   //Make sure not to write the game if we terminated in the middle of this game!
   if(shouldStop != nullptr && shouldStop()) {
