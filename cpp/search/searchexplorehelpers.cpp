@@ -5,7 +5,25 @@
 
 #include "../core/fancymath.h"
 #include "../search/policymaskedargmax.h"
+#include <cstdint>
+#include <cstring>
+
+#include "../core/fancymath.h"
+#include "../search/policymaskedargmax.h"
 #include "../search/searchnode.h"
+//Both reasons a policy position can be excluded from the new-child scan in
+//Search::selectBestChildToDescend - "a child already exists at this position" and "this position is
+//not a board point at all" - are recorded as the same word, because that scan only ever asks whether
+//a position is still a candidate, never why it is not.
+static constexpr int32_t NOT_A_NEW_CHILD_CANDIDATE = NNPosGeometry::OFF_BOARD_POS_MASK;
+//Two producers of that word - a geometry table and this file - and one consumer, which requires the
+//exact all-bits-set pattern rather than merely something nonzero. Checked here, once, rather than
+//left as a coincidence three files apart.
+static_assert(
+  NOT_A_NEW_CHILD_CANDIDATE == PolicyMaskedArgmax::EXCLUDED,
+  "The word this file marks a taken position with must be the word PolicyMaskedArgmax excludes on"
+);
+
 
 //------------------------
 #include "../core/using.h"
@@ -79,15 +97,28 @@ double Search::getExploreSelectionValueInverse(
   double nnPolicyProb,
   double childUtility,
   Player pla
-) const {
+void Search::maybeApplyWideRootNoise(
   if(nnPolicyProb < 0)
     return 0;
-  double valueComponent = pla == P_WHITE ? childUtility : -childUtility;
+  int movePos,
+  const float* policyProbs,
 
   double exploreComponent = exploreSelectionValue - valueComponent;
-  double exploreComponentScaling = exploreScaling * nnPolicyProb;
-
-  //Guard against float weirdness
+) const {
+  //For very large wideRootNoise, go ahead and also smooth out the policy.
+  //pow(nnPolicyProb,1/(4*wideRootNoise+1)) depends only on this per-search-constant exponent and the
+  //root policy array - identical inputs give identical pow results - so it's precomputed once per
+  //search generation into wideRootNoiseAdjPolicyProbs (see maybeRecomputeExistingNNOutput) rather than
+  //recomputed on every descend. Use the cache when it's been published for this exact array; otherwise
+  //(the brief window before the elected thread publishes it) fall back to computing it directly here -
+  //both paths compute the identical formula over the identical inputs, so the result is byte-identical
+  //either way, and only the frequency of the fallback affects performance, never correctness.
+  if(wideRootNoiseAdjPolicyProbsSrc.load(std::memory_order_acquire) == policyProbs) {
+    nnPolicyProb = wideRootNoiseAdjPolicyProbs[movePos];
+  }
+  else {
+    nnPolicyProb = (float)pow(nnPolicyProb, 1.0 / (4.0*searchParams.wideRootNoise + 1.0));
+  }
   if(exploreComponent <= 0)
     return 1e100;
 
@@ -186,7 +217,7 @@ double Search::getExploreSelectionValueOfChild(
     //its average weight per visit is maintained.
     //We use childVisits rather than childEdgeVisits for the final estimate since when childEdgeVisits < childVisits, adding new visits is instant.
     if(searchParams.futileVisitsThreshold > 0) {
-      double requiredWeight = searchParams.futileVisitsThreshold * maxChildWeight;
+      maybeApplyWideRootNoise(childUtility, nnPolicyProb, movePos, parentPolicyProbs, thread, parent);
       //Avoid divide by 0 by adding a prior equal to the parent's weight per visit
       double averageVisitsPerWeight = (childEdgeVisits + 1.0) / (childWeight + parentWeightPerVisit);
       double estimatedRequiredVisits = requiredWeight * averageVisitsPerWeight;
@@ -200,6 +231,8 @@ double Search::getExploreSelectionValueOfChild(
       }
     }
     //Hack for hintloc - must search this move almost as often as the most searched move
+  int movePos,
+  const float* policyProbs,
     if(rootHintLoc != Board::NULL_LOC && moveLoc == rootHintLoc) {
       double averageWeightPerVisit = (childWeight + parentWeightPerVisit) / (childVisits + 1.0);
       ConstSearchNodeChildrenReference children = parent.getChildren();
@@ -220,7 +253,7 @@ double Search::getExploreSelectionValueOfChild(
       maybeApplyWideRootNoise(childUtility, nnPolicyProb, movePos, parentPolicyProbs, thread, parent);
     }
   }
-  if(isDuringSearch && antiMirror && nnPolicyProb >= 0 && countEdgeVisit) {
+      maybeApplyWideRootNoise(childUtility, nnPolicyProb, movePos, policyProbs, thread, parent);
     maybeApplyAntiMirrorPolicy(nnPolicyProb, moveLoc, parentPolicyProbs, parent.nextPla, thread);
     maybeApplyAntiMirrorForcedExplore(childUtility, parentUtility, moveLoc, parentPolicyProbs, childWeight, totalChildWeight, parent.nextPla, thread, parent);
   }
@@ -298,7 +331,7 @@ double Search::getReducedPlaySelectionWeight(
 double Search::getFpuValueForChildrenAssumeVisited(
   const SearchNode& node, Player pla, bool isRoot, double policyProbMassVisited,
   double& parentUtility, double& parentWeightPerVisit, double& parentUtilityStdevFactor
-) const {
+    double avgWeight = std::min(1.0, FancyMath::powConstExponent(policyProbMassVisited, searchParams.fpuParentWeightByVisitedPolicyPow));
   int64_t visits = node.stats.visits.load(std::memory_order_acquire);
   double weightSum = node.stats.weightSum.load(std::memory_order_acquire);
   double utilityAvg = node.stats.utilityAvg.load(std::memory_order_acquire);
@@ -333,6 +366,48 @@ double Search::getFpuValueForChildrenAssumeVisited(
   if(searchParams.fpuParentWeightByVisitedPolicy) {
     double avgWeight = std::min(1.0, FancyMath::powConstExponent(policyProbMassVisited, searchParams.fpuParentWeightByVisitedPolicyPow));
     parentUtilityForFPU = avgWeight * parentUtility + (1.0 - avgWeight) * getUtilityFromNN(*(node.getNNOutput()));
+  //A focus playout selects one of the focus moves at random in proportion to its weight. See FocusMoves in search.h.
+  //Focus moves that are illegal, avoided, or otherwise not searchable at the root get zero weight, and if none are
+  //searchable the playout is a normal one. If symmetry pruning searches an equivalent copy of the chosen move
+  //instead, that copy is the target. Analysis output reports the chosen move as a symmetry of that copy, so the
+  //focus still shows up on the requested move. The target gets a selection value above every other move, so it is
+  //chosen whenever it is selectable. If it is not, the playout falls through to the normal best move, still as a
+  //weightless and uncounted playout.
+  bool focusPlayout = false;
+  Loc focusTarget = Board::NULL_LOC;
+  if(isRoot) {
+    const FocusMoves* focus = rootFocus.load(std::memory_order_acquire);
+    if(focus != nullptr && thread.rand.nextDouble() < focus->prob) {
+      const std::vector<int>& rootAvoidMoveUntilByLoc = rootPla == P_BLACK ? avoidMoveUntilByLocBlack : avoidMoveUntilByLocWhite;
+      auto rootFocusTargetOf = [&](Loc loc) {
+        if(!rootHistory.isLegal(rootBoard,loc,rootPla))
+          return Board::NULL_LOC;
+        if(rootAvoidMoveUntilByLoc.size() > 0 && rootAvoidMoveUntilByLoc[loc] > 0)
+          return Board::NULL_LOC;
+        Loc target = rootSymRepresentativeLoc[loc];
+        if(target == Board::NULL_LOC || !isAllowedRootMove(target))
+          return Board::NULL_LOC;
+        return target;
+      };
+
+      std::vector<double>& cumWeights = thread.rootFocusCumWeightsBuf;
+      cumWeights.resize(focus->moves.size());
+      double cumWeight = 0.0;
+      for(size_t i = 0; i<focus->moves.size(); i++) {
+        if(rootFocusTargetOf(focus->moves[i]) != Board::NULL_LOC)
+          cumWeight += focus->weights[i];
+        cumWeights[i] = cumWeight;
+      }
+      if(cumWeight > 0.0) {
+        size_t idx = thread.rand.nextIndexCumulative(cumWeights.data(), cumWeights.size());
+        focusPlayout = true;
+        focusTarget = rootFocusTargetOf(focus->moves[idx]);
+        countEdgeVisit = false;
+        thread.shouldCountPlayout = false;
+      }
+    }
+  }
+
   }
   else if(searchParams.fpuParentWeight > 0.0) {
     parentUtilityForFPU = searchParams.fpuParentWeight * getUtilityFromNN(*(node.getNNOutput())) + (1.0 - searchParams.fpuParentWeight) * parentUtility;
@@ -448,7 +523,13 @@ void Search::selectBestChildToDescend(
         if(nnPolicyProb < 0)
           continue;
         policyProbMassVisited += nnPolicyProb;
-      }
+  //Which policy positions are not candidates for a new child: 0 while a position still is one,
+  //NOT_A_NEW_CHILD_CANDIDATE once it is not. Seeded with the positions that are not board points at
+  //all - a fact of the geometry, constant for the whole search - and then marked below as existing
+  //children are found. One word per position rather than one bool because the scan that reads it is
+  //word-wise arithmetic; see that scan for why it is.
+  int32_t posExcludedBuf[NNPos::MAX_NN_POLICY_SIZE];
+  std::memcpy(posExcludedBuf, nnPosGeometry.getOffBoardPosMaskTable(), sizeof(posExcludedBuf));
     }
   }
 
@@ -480,6 +561,8 @@ void Search::selectBestChildToDescend(
     node, thread.pla, isRoot, policyProbMassVisited,
     parentUtility, parentWeightPerVisit, parentUtilityStdevFactor
   );
+    if(focusPlayout && moveLoc == focusTarget && selectionValue > POLICY_ILLEGAL_SELECTION_VALUE)
+      selectionValue = ROOT_FOCUS_SELECTION_VALUE;
 
   //Which policy positions are not candidates for a new child: 0 while a position still is one,
   //NOT_A_NEW_CHILD_CANDIDATE once it is not. Seeded with the positions that are not board points at
@@ -492,7 +575,7 @@ void Search::selectBestChildToDescend(
 
   double exploreScaling;
   if(useHumanSL)
-    exploreScaling = getExploreScalingHuman(totalChildWeight);
+    posExcludedBuf[getPos(moveLoc)] = NOT_A_NEW_CHILD_CANDIDATE;
   else
     exploreScaling = getExploreScaling(totalChildWeight, parentUtilityStdevFactor);
 
@@ -504,7 +587,10 @@ void Search::selectBestChildToDescend(
     const SearchNode* child = childPointer.getIfAllocated();
     if(child == NULL)
       break;
-    numChildrenFound++;
+      //Widened from "already tried" to "not a candidate", which over the indices this loop reads is
+      //the same set: movePos here is getPos of a real move Loc, and every such index maps back to that
+      //Loc, so the not-a-board-point entries the buffer also carries are never among them.
+      bool alreadyTried = posExcludedBuf[movePos] != 0;
     int64_t childEdgeVisits = childPointer.getEdgeVisits();
 
     Loc moveLoc = childPointer.getMoveLocRelaxed();
@@ -535,6 +621,7 @@ void Search::selectBestChildToDescend(
   }
 
   const std::vector<int>& avoidMoveUntilByLoc = thread.pla == P_BLACK ? avoidMoveUntilByLocBlack : avoidMoveUntilByLocWhite;
+        movePos,policyProbs,
 
   //Try all the things in the eval cache that are moves we haven't visited yet.
   //Use the normal new explore selection value for them but with their eval cache utility instead of FPU.
@@ -552,9 +639,32 @@ void Search::selectBestChildToDescend(
 
       //Quit immediately for illegal moves
       float nnPolicyProb = policyProbs[movePos];
+  bool focusTargetIsNewMove = false;
+  bool focusTargetIsNewMove = false;
+  //A descent never resizes the board, so the geometry built for the root board is the geometry of
+  //the board this thread is looking at. Checked here rather than assumed, at the site that relies on it.
+  assert(nnPosGeometry.matchesBoardSize(thread.board));
+  const int policySize = getPolicySize();
+  if(isRoot || antiMirror || avoidMoveUntilByLoc.size() > 0) {
+    //At least one filter that is not a property of the policy vector is live: the root move filter and
+    //the avoid-move list reject moves for reasons the policy vector does not carry, and anti-mirror
+    //rewrites the very prob the comparison is made on. One conditional pass, one branch per rejection.
+    for(int movePos = 0; movePos<policySize; movePos++) {
+      if(posExcludedBuf[movePos] != 0)
+        continue;
+      if(isRoot) {
+      //Quit immediately for illegal moves
+      float nnPolicyProb = policyProbs[movePos];
       if(nnPolicyProb < 0)
         continue;
-
+      }
+      Loc moveLoc = nnPosGeometry.posToLoc(movePos);
+      //Surviving the exclusion test above is what makes this a board point: the buffer was seeded
+      //with the geometry's not-a-board-point positions where this loop used to test moveLoc against
+      //NULL_LOC itself. Said here because the seeding is far away, and because a NULL_LOC reaching
+      //isAllowedRootMove or indexing avoidMoveUntilByLoc below would be silent, not a crash.
+      assert(moveLoc != Board::NULL_LOC);
+        if(thread.history.moveHistory.size() - rootHistory.moveHistory.size() < untilDepth)
       //Special logic for the root
       if(isRoot) {
         assert(thread.board.pos_hash == rootBoard.pos_hash);
@@ -568,31 +678,52 @@ void Search::selectBestChildToDescend(
         if(thread.history.moveHistory.size() - rootHistory.moveHistory.size() < untilDepth)
           continue;
       }
-
-      FirstExploreEval eval = pair.second;
-      double cacheAvgUtility =
-        getResultUtility(eval.avgWinLoss,0.0)
-        + getScoreUtility(eval.avgScoreMean, eval.avgScoreMean * eval.avgScoreMean);
-
-      double selectionValue = getNewExploreSelectionValue(
-        node,
-        exploreScaling,
-        movePos,policyProbs,
-        nnPolicyProb,cacheAvgUtility,
         parentWeightPerVisit,
-        maxChildWeight,
-        countEdgeVisit,
-        &thread
+      if(antiMirror) {
+        maybeApplyAntiMirrorPolicy(nnPolicyProb, moveLoc, policyProbs, node.nextPla, &thread);
+      }
       );
-      if(selectionValue > maxSelectionValue) {
-        maxSelectionValue = selectionValue;
-        bestChildIdx = numChildrenFound;
+    if(focusPlayout && moveLoc == focusTarget)
+      focusTargetIsNewMove = true;
+
+      if(focusPlayout && moveLoc == focusTarget)
+        focusTargetIsNewMove = true;
+
+      if(nnPolicyProb > bestNewNNPolicyProb) {
+        bestNewNNPolicyProb = nnPolicyProb;
+        bestNewMoveLoc = moveLoc;
+      }
         bestChildMoveLoc = moveLoc;
       }
+  else {
+    //The steady state, and the case this shape exists for. With none of the three filters above
+    //live, whether a policy position is a candidate is decided entirely by masks over the policy
+    //vector - a child already exists there, it is not a board point, its prob is negative (illegal)
+    //- so the scan is a masked argmax and nothing else. PolicyMaskedArgmax is that operation: see
+    //its header for why it is branchless arithmetic rather than a loop of conditional skips, and
+    //for the tie-breaking, NaN and negative-zero cases it preserves. It is separated from this
+    //function so that a test can observe that it picks what the conditional loop above picks -
+    //Tests::runPolicyMaskedArgmaxTests does exactly that, over values no game position produces.
+    int32_t policyKeyBuf[NNPos::MAX_NN_POLICY_SIZE];
+    int bestNewMovePos = PolicyMaskedArgmax::find(policySize,policyProbs,posExcludedBuf,policyKeyBuf);
+    if(bestNewMovePos != PolicyMaskedArgmax::NO_POS) {
+      //Re-read rather than carrying the prob through the argmax, so the exact bits the conditional
+      //loop would have reported are the bits that leave this function.
+      bestNewNNPolicyProb = policyProbs[bestNewMovePos];
+      bestNewMoveLoc = nnPosGeometry.posToLoc(bestNewMovePos);
+    }
+  }
+  //A focus target that is a not-yet-visited move beats every existing child and every other new move.
+  if(focusTargetIsNewMove) {
+    maxSelectionValue = ROOT_FOCUS_SELECTION_VALUE;
+    bestChildIdx = numChildrenFound;
+    bestChildMoveLoc = focusTarget;
+  }
     }
   }
 
   //Try the new child with the best policy value
+      getPos(bestNewMoveLoc),policyProbs,
   Loc bestNewMoveLoc = Board::NULL_LOC;
   float bestNewNNPolicyProb = -1.0f;
   //A descent never resizes the board, so the geometry built for the root board is the geometry of
@@ -609,7 +740,8 @@ void Search::selectBestChildToDescend(
 
       //Quit immediately for illegal moves
       float nnPolicyProb = policyProbs[movePos];
-      if(nnPolicyProb < 0)
+     avoidMoveUntilByLoc.size() == 0 && // Don't force playouts if there's any chance we're specifying specific moves since we don't want to force an avoided move
+     !focusPlayout // Focus playouts are already forced to specific moves
         continue;
 
       Loc moveLoc = nnPosGeometry.posToLoc(movePos);

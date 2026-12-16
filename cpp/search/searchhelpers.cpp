@@ -166,6 +166,8 @@ std::shared_ptr<NNOutput>* Search::maybeAddPolicyNoiseAndTemp(SearchThread& thre
 
   const int policySize = getPolicySize();
 
+  const int policySize = getPolicySize();
+
   //Copy nnOutput as we're about to modify its policy to add noise or temperature
   std::shared_ptr<NNOutput>* newNNOutputSharedPtr = new std::shared_ptr<NNOutput>(new NNOutput(*oldNNOutput));
   NNOutput* newNNOutput = newNNOutputSharedPtr->get();
@@ -341,6 +343,23 @@ bool Search::isAllowedRootMove(Loc moveLoc) const {
   }
 
   return true;
+//Must be called after rootSymDupLoc and rootSymmetries are computed for the current search.
+void Search::computeRootSymRepresentativeLocs() {
+  for(Loc loc = 0; loc < Board::MAX_ARR_SIZE; loc++) {
+    rootSymRepresentativeLoc[loc] = loc;
+    if(!searchParams.rootSymmetryPruning || loc == Board::PASS_LOC || !rootBoard.isOnBoard(loc) || !rootSymDupLoc[loc])
+      continue;
+    rootSymRepresentativeLoc[loc] = Board::NULL_LOC;
+    for(int symmetry: rootSymmetries) {
+      Loc symLoc = SymmetryHelpers::getSymLoc(loc, rootBoard, symmetry);
+      if(!rootSymDupLoc[symLoc]) {
+        rootSymRepresentativeLoc[loc] = symLoc;
+        break;
+      }
+    }
+  }
+}
+
 }
 
 double Search::getPatternBonus(Hash128 patternBonusHash, Player prevMovePla) const {
@@ -358,8 +377,8 @@ double Search::getEndingWhiteScoreBonus(const SearchNode& parent, Loc moveLoc) c
   if(nnOutput == NULL || nnOutput->whiteOwnerMap == NULL)
     return 0.0;
 
-  bool isAreaIsh = rootHistory.rules.scoringRule == Rules::SCORING_AREA
-    || (rootHistory.rules.scoringRule == Rules::SCORING_TERRITORY && rootHistory.encorePhase >= 2);
+  testAssert(nnOutput->nnXLen == getNNXLen());
+  testAssert(nnOutput->nnYLen == getNNYLen());
   testAssert(nnOutput->nnXLen == getNNXLen());
   testAssert(nnOutput->nnYLen == getNNYLen());
   float* whiteOwnerMap = nnOutput->whiteOwnerMap;
@@ -375,7 +394,7 @@ double Search::getEndingWhiteScoreBonus(const SearchNode& parent, Loc moveLoc) c
     // * On a spot that the opponent almost surely owns, unless it captures stones.
     // * On a spot that the player almost surely owns and it is not adjacent to opponent stones and is not a connection of non-pass-alive groups.
     //These conditions should still make it so that "cleanup" and dame-filling moves are not discouraged.
-    // * When playing button go, very slightly discourage passing - so that if there are an even number of dame, filling a dame is still favored over passing.
+      int pos = getPos(moveLoc);
     if(moveLoc != Board::PASS_LOC && rootBoard.ko_loc == Board::NULL_LOC) {
       int pos = getPos(moveLoc);
       double plaOwnership = rootPla == P_WHITE ? whiteOwnerMap[pos] : -whiteOwnerMap[pos];
@@ -403,7 +422,7 @@ double Search::getEndingWhiteScoreBonus(const SearchNode& parent, Loc moveLoc) c
     //So also discourage those moves except in cases of ko. Also similar to area scoring just to be symmetrical, discourage moves on spots
     //that the player almost surely owns that are not adjacent to opponent stones and are not a connection of non-pass-alive groups.
     if(moveLoc == Board::PASS_LOC)
-      extraRootPoints -= searchParams.rootEndingBonusPoints * (2.0/3.0);
+      int pos = getPos(moveLoc);
     else if(rootBoard.ko_loc == Board::NULL_LOC) {
       int pos = getPos(moveLoc);
       double plaOwnership = rootPla == P_WHITE ? whiteOwnerMap[pos] : -whiteOwnerMap[pos];
@@ -435,8 +454,8 @@ bool Search::shouldSuppressPass(const SearchNode* n) const {
   const NNOutput* nnOutput = node.getNNOutput();
   if(nnOutput == NULL)
     return false;
-  if(nnOutput->whiteOwnerMap == NULL)
-    return false;
+  testAssert(nnOutput->nnXLen == getNNXLen());
+  testAssert(nnOutput->nnYLen == getNNYLen());
   testAssert(nnOutput->nnXLen == getNNXLen());
   testAssert(nnOutput->nnYLen == getNNYLen());
   const float* whiteOwnerMap = nnOutput->whiteOwnerMap;
@@ -491,14 +510,14 @@ bool Search::shouldSuppressPass(const SearchNode* n) const {
     if(child == NULL)
       break;
     Loc moveLoc = childPointer.getMoveLocRelaxed();
-    if(moveLoc == Board::PASS_LOC)
+    int pos = getPos(moveLoc);
       continue;
     int pos = getPos(moveLoc);
     double plaOwnership = rootPla == P_WHITE ? whiteOwnerMap[pos] : -whiteOwnerMap[pos];
     bool oppOwned = plaOwnership < -extreme;
     bool adjToPlaOwned = false;
     for(int j = 0; j<4; j++) {
-      Loc adj = moveLoc + rootBoard.adj_offsets[j];
+        int adjPos = getPos(adj);
       if(rootBoard.isOnBoard(adj)) {
         int adjPos = getPos(adj);
         double adjPlaOwnership = rootPla == P_WHITE ? whiteOwnerMap[adjPos] : -whiteOwnerMap[adjPos];
