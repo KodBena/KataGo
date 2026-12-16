@@ -815,13 +815,13 @@ void Play::extractPolicyTarget(
   const Search* toMoveBot,
   const SearchNode* node,
   vector<Loc>& locsBuf,
-  vector<double>& playSelectionValuesBuf
+  vector<double>& playSelectionValuesBuf,
+  bool allowDirectPolicyMoves
 ) {
   double scaleMaxToAtLeast = 10.0;
 
   testAssert(node != NULL);
   testAssert(!toMoveBot->searchParams.rootSymmetryPruning);
-  bool allowDirectPolicyMoves = false;
   bool success = toMoveBot->getPlaySelectionValues(*node,locsBuf,playSelectionValuesBuf,NULL,scaleMaxToAtLeast,allowDirectPolicyMoves);
   testAssert(success);
 
@@ -943,7 +943,7 @@ static void extractSearchTargetsThisTurn(
   targets.whiteQValueTargets.targets.clear();
   extractQValueTargets(targets.whiteQValueTargets.targets, toMoveBot, toMoveBot->rootNode);
   targets.policyTarget = new vector<PolicyTargetMove>();
-  Play::extractPolicyTarget(*targets.policyTarget, toMoveBot, toMoveBot->rootNode, locsBuf, playSelectionValuesBuf);
+  Play::extractPolicyTarget(*targets.policyTarget, toMoveBot, toMoveBot->rootNode, locsBuf, playSelectionValuesBuf, false);
   targets.unreducedNumVisits = toMoveBot->getRootVisits();
   targets.nnRawStats = computeNNRawStats(toMoveBot, board, hist, pla);
   bool success = toMoveBot->getPolicySurpriseAndEntropy(targets.policySurprise, targets.searchEntropy, targets.policyEntropy);
@@ -974,7 +974,7 @@ static void recordTreePositionsRec(
 
   if(plaAlwaysBest && node != toMoveBot->rootNode) {
     SidePosition* sp = new SidePosition(board,hist,pla,numNeuralNetChangesSoFar);
-    Play::extractPolicyTarget(sp->policyTarget, toMoveBot, node, locsBuf, playSelectionValuesBuf);
+    Play::extractPolicyTarget(sp->policyTarget, toMoveBot, node, locsBuf, playSelectionValuesBuf, false);
     extractValueTargets(sp->whiteValueTargets, toMoveBot, node);
     extractQValueTargets(sp->whiteQValueTargets.targets, toMoveBot, node);
 
@@ -2193,7 +2193,7 @@ FinishedGameData* Play::runGame(
       sp->playoutDoublingAdvantage = 0.0;
       Loc responseLoc = toMoveBot->runWholeSearchAndGetMove(sp->pla);
 
-      Play::extractPolicyTarget(sp->policyTarget, toMoveBot, toMoveBot->rootNode, locsBuf, playSelectionValuesBuf);
+      Play::extractPolicyTarget(sp->policyTarget, toMoveBot, toMoveBot->rootNode, locsBuf, playSelectionValuesBuf, false);
       extractValueTargets(sp->whiteValueTargets, toMoveBot, toMoveBot->rootNode);
       extractQValueTargets(sp->whiteQValueTargets.targets, toMoveBot, toMoveBot->rootNode);
 
