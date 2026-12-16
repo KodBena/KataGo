@@ -1315,6 +1315,24 @@ static SearchLimitsThisMove getSearchLimitsThisMove(
   return limits;
 }
 
+//In self-play, when about to search from an empty tree, first run a very short search, so that the main search
+//that follows on the same tree centers its dynamic score utility on this search's score rather than on the raw net's.
+//This applies to every self-play search that starts from an empty tree, so that they all center the score utility
+//the same way. Match and gatekeeper play are left as they are.
+//Note: when rootNumSymmetriesToSample > 1, starting the main search re-evaluates the root and draws new root noise,
+//so the visits from this pre-search were allocated under a different noise draw than the rest of the search.
+//This is accepted: everything after the pre-search, including policy target pruning, consistently uses the new
+//draw, which prunes any excess visits from the pre-search like any others.
+static void runScoreCenterPreSearch(Search* bot, Player pla, const PlaySettings& playSettings) {
+  if(playSettings.forSelfPlay && bot->getRootVisits() == 0 &&
+     bot->searchParams.maxVisits > 10 && bot->searchParams.maxPlayouts > 10) {
+    int64_t oldMaxVisits = bot->searchParams.maxVisits;
+    bot->searchParams.maxVisits = 10;
+    bot->runWholeSearchAndGetMove(pla);
+    bot->searchParams.maxVisits = oldMaxVisits;
+  }
+}
+
 //Returns the move chosen
 static Loc runBotWithLimits(
   Search* toMoveBot, Player pla, const PlaySettings& playSettings,
@@ -1331,10 +1349,10 @@ static Loc runBotWithLimits(
     toMoveBot->searchParams.useLcbForSelection = false;
   }
 
+  SearchParams oldParams = toMoveBot->searchParams;
   if(limits.doAlterVisitsPlayouts) {
     testAssert(limits.numAlterVisits > 0);
     testAssert(limits.numAlterPlayouts > 0);
-    SearchParams oldParams = toMoveBot->searchParams;
 
     toMoveBot->searchParams.maxVisits = limits.numAlterVisits;
     toMoveBot->searchParams.maxPlayouts = limits.numAlterPlayouts;
@@ -1355,32 +1373,25 @@ static Loc runBotWithLimits(
       toMoveBot->searchParams.playoutDoublingAdvantagePla = limits.playoutDoublingAdvantagePla;
       toMoveBot->searchParams.playoutDoublingAdvantage = limits.playoutDoublingAdvantage;
     }
-
-    //If we cleared the search, do a very short search first to get a good dynamic score utility center
-    if(limits.clearBotBeforeSearchThisMove && toMoveBot->searchParams.maxVisits > 10 && toMoveBot->searchParams.maxPlayouts > 10) {
-      int64_t oldMaxVisits = toMoveBot->searchParams.maxVisits;
-      toMoveBot->searchParams.maxVisits = 10;
-      toMoveBot->runWholeSearchAndGetMove(pla);
-      toMoveBot->searchParams.maxVisits = oldMaxVisits;
-    }
-
-    if(limits.hintLoc != Board::NULL_LOC) {
-      testAssert(limits.clearBotBeforeSearchThisMove);
-      //This will actually forcibly clear the search
-      toMoveBot->setRootHintLoc(limits.hintLoc);
-    }
-
-    loc = toMoveBot->runWholeSearchAndGetMove(pla);
-
-    if(limits.hintLoc != Board::NULL_LOC)
-      toMoveBot->setRootHintLoc(Board::NULL_LOC);
-
-    toMoveBot->searchParams = oldParams;
   }
   else {
     testAssert(!limits.removeRootNoise);
-    loc = toMoveBot->runWholeSearchAndGetMove(pla);
   }
+
+  if(limits.hintLoc != Board::NULL_LOC) {
+    testAssert(limits.clearBotBeforeSearchThisMove);
+    //This will actually forcibly clear the search, so do it before the pre-search below rather than after.
+    toMoveBot->setRootHintLoc(limits.hintLoc);
+  }
+
+  runScoreCenterPreSearch(toMoveBot, pla, playSettings);
+
+  loc = toMoveBot->runWholeSearchAndGetMove(pla);
+
+  if(limits.hintLoc != Board::NULL_LOC)
+    toMoveBot->setRootHintLoc(Board::NULL_LOC);
+
+  toMoveBot->searchParams = oldParams;
 
   //HACK - restore LCB so that it affects policy target gen
   if(playSettings.forSelfPlay) {
@@ -1821,7 +1832,10 @@ FinishedGameData* Play::runGame(
       //of the second encore phase if we're going into the second.
       int encorePhase = gameRand.nextInt(1,2);
       board.clearSimpleKoLoc();
+      //Keep counting turns from the moves played so far, which clear() would otherwise reset.
+      int64_t turnNumberBeforeClear = hist.getCurrentTurnNumber();
       hist.clear(board,pla,hist.rules,encorePhase);
+      hist.setInitialTurnNumber(turnNumberBeforeClear);
 
       gameData->mode = FinishedGameData::MODE_CLEANUP_TRAINING;
       gameData->beganInEncorePhase = encorePhase;
@@ -2280,6 +2294,8 @@ FinishedGameData* Play::runGame(
       testAssert(toMoveBot->searchParams.playoutDoublingAdvantagePla == C_EMPTY);
       sp->playoutDoublingAdvantagePla = C_EMPTY;
       sp->playoutDoublingAdvantage = 0.0;
+      //setPosition cleared the tree, so do the same pre-search as for searches in the game itself.
+      runScoreCenterPreSearch(toMoveBot, sp->pla, playSettings);
       Loc responseLoc = toMoveBot->runWholeSearchAndGetMove(sp->pla);
 
       Play::extractPolicyTarget(sp->policyTarget, toMoveBot, toMoveBot->rootNode, locsBuf, playSelectionValuesBuf);
@@ -2426,8 +2442,13 @@ FinishedGameData* Play::runGame(
         pla = getOpp(pla);
       }
 
+      //Side positions are searched and recorded without playoutDoublingAdvantage, so their lead must be too.
+      OtherGameProperties sidePositionGameProps = otherGameProps;
+      sidePositionGameProps.playoutDoublingAdvantage = 0.0;
+      sidePositionGameProps.playoutDoublingAdvantagePla = C_EMPTY;
       for(int i = 0; i<gameData->sidePositions.size(); i++) {
         SidePosition* sp = gameData->sidePositions[i];
+        testAssert(sp->playoutDoublingAdvantage == 0.0);
         if(sp->targetWeight > 0 &&
            //Avoid computing lead when no result was considered to be very likely, since in such cases
            //the relationship between komi and the result can somewhat break.
@@ -2442,7 +2463,7 @@ FinishedGameData* Play::runGame(
             break;
 
           sp->whiteValueTargets.lead =
-            PlayUtils::computeLead(botB,botW,sp->board,sp->hist,sp->pla,playSettings.estimateLeadVisits,otherGameProps);
+            PlayUtils::computeLead(botB,botW,sp->board,sp->hist,sp->pla,playSettings.estimateLeadVisits,sidePositionGameProps);
           sp->whiteValueTargets.hasLead = true;
         }
       }
@@ -2465,6 +2486,8 @@ static void replayGameUpToMove(const FinishedGameData* finishedGameData, int mov
     hist.clear(board,pla,rules,0);
   else
     hist.clear(board,pla,rules,finishedGameData->startHist.initialEncorePhase);
+  //clear() resets the turn number, but the replay continues the original game, which may have started mid-game.
+  hist.setInitialTurnNumber(finishedGameData->startHist.initialTurnNumber);
 
   //Make sure it's prior to the last move
   if(finishedGameData->endHist.moveHistory.size() <= 0)
@@ -2739,16 +2762,23 @@ FinishedGameData* GameRunner::runGame(
   const WaitableFlag* shouldPause,
   const std::function<NNEvaluator*()>& checkForNewNNEval,
   const std::function<void(const MatchPairer::BotSpec&, Search*)>& afterInitialization,
-  const std::function<void(const Board&, const BoardHistory&, Player, Loc, const std::vector<double>&, const std::vector<double>&, const std::vector<double>&, const Search*)>& onEachMove
+  const std::function<void(const Board&, const BoardHistory&, Player, Loc, const std::vector<double>&, const std::vector<double>&, const std::vector<double>&, const Search*)>& onEachMove,
+  bool callerChoseFork,
+  const InitialPosition* chosenFork
 ) {
   MatchPairer::BotSpec botSpecB = bSpecB;
   MatchPairer::BotSpec botSpecW = bSpecW;
 
   Rand gameRand(seed + ":" + "forGameRand");
 
+  testAssert(callerChoseFork || chosenFork == NULL);
   const InitialPosition* initialPosition = NULL;
   bool usedSekiForkHackPosition = false;
-  if(forkData != NULL) {
+  if(callerChoseFork) {
+    initialPosition = chosenFork;
+    usedSekiForkHackPosition = chosenFork != NULL && chosenFork->isSekiFork;
+  }
+  else if(forkData != NULL) {
     initialPosition = forkData->get(gameRand);
 
     if(initialPosition == NULL && playSettings.sekiForkHackProb > 0 && gameRand.nextBool(playSettings.sekiForkHackProb)) {
@@ -2857,6 +2887,8 @@ FinishedGameData* GameRunner::runGame(
       delete botW;
     delete botB;
     delete finishedGameData;
+    if(initialPosition != NULL)
+      delete initialPosition;
     return NULL;
   }
 

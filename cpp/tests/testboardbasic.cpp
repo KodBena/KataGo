@@ -293,6 +293,44 @@ BC50 BC50 x 52 y 20
     expect(name,out,expected);
   }
 
+  //============================================================================
+  {
+    //Coordinates in (x,y) form must be on the board
+    Loc loc;
+    testAssert(Location::tryOfString("(0,0)",19,19,loc) && loc == Location::getLoc(0,0,19));
+    testAssert(Location::tryOfString("(18,18)",19,19,loc) && loc == Location::getLoc(18,18,19));
+    testAssert(Location::tryOfString("(12,4)",13,9,loc) && loc == Location::getLoc(12,4,13));
+    testAssert(!Location::tryOfString("(19,0)",19,19,loc));
+    testAssert(!Location::tryOfString("(0,19)",19,19,loc));
+    testAssert(!Location::tryOfString("(-1,0)",19,19,loc));
+    testAssert(!Location::tryOfString("(0,-1)",19,19,loc));
+    testAssert(!Location::tryOfString("(13,0)",13,9,loc));
+    testAssert(!Location::tryOfString("(0,9)",13,9,loc));
+    testAssert(!Location::tryOfString("(5000,5000)",19,19,loc));
+  }
+
+  //============================================================================
+  {
+    //checkConsistency rejects a simple ko point on an occupied location
+    Board board = Board::parseBoard(5,5,R"%%(
+xx...
+x....
+.....
+.....
+.....
+)%%");
+    board.checkConsistency();
+    board.setSimpleKoLoc(Location::getLoc(0,0,5));
+    bool threw = false;
+    try {
+      board.checkConsistency();
+    }
+    catch(const StringError&) {
+      threw = true;
+    }
+    testAssert(threw);
+  }
+
 
   //============================================================================
   {
@@ -2184,6 +2222,42 @@ void Tests::runBoardHandicapTest() {
     testAssert(hist.computeWhiteHandicapBonus() == 0);
   }
 
+  //The incrementally maintained handicap bonus must always equal a from-scratch recomputation, including when
+  //white makes two moves in a row after black's starting moves. Also check that it matches a history that had
+  //its handicap assumption turned on only after the moves were made, as GTP loadsgf does.
+  {
+    for(const char* rulesName: {"chinese","aga"}) {
+      Rules rules = Rules::parseRules(rulesName);
+      const int maxLen = 6;
+      int numSequences = 1;
+      for(int i = 0; i<maxLen; i++)
+        numSequences *= 4;
+      for(int seq = 0; seq<numSequences; seq++) {
+        Board board = Board(19,19);
+        BoardHistory hist(board,P_BLACK,rules,0,BoardHistoryModes(false,false));
+        hist.setAssumeMultipleStartingBlackMovesAreHandicap(true);
+        Board board2 = board;
+        BoardHistory hist2(board2,P_BLACK,rules,0,BoardHistoryModes(false,false));
+        int code = seq;
+        for(int i = 0; i<maxLen; i++) {
+          Player pla = (code & 1) ? P_WHITE : P_BLACK;
+          Loc loc = (code & 2) ? Board::PASS_LOC : Location::getLoc(i,i,board.x_size);
+          code >>= 2;
+          hist.makeBoardMoveAssumeLegal(board, loc, pla, NULL);
+          hist2.makeBoardMoveAssumeLegal(board2, loc, pla, NULL);
+          testAssert(hist.whiteHandicapBonusScore == (float)hist.computeWhiteHandicapBonus());
+          BoardHistory hist3(hist2);
+          hist3.setAssumeMultipleStartingBlackMovesAreHandicap(true);
+          testAssert(hist.whiteHandicapBonusScore == hist3.whiteHandicapBonusScore);
+          testAssert(
+            BoardHistory::getSituationRulesAndKoHash(board,hist,getOpp(pla),0.5) ==
+            BoardHistory::getSituationRulesAndKoHash(board2,hist3,getOpp(pla),0.5)
+          );
+        }
+      }
+    }
+  }
+
 }
 
 void Tests::runBoardStressTest() {
@@ -2285,10 +2359,12 @@ void Tests::runBoardStressTest() {
             testAssert(board.isLegal(loc,pla,multiStoneSuicideLegal[i]));
             testAssert(multiStoneSuicideLegal[i]);
             testAssert(!copy.wouldBeCapture(loc,pla));
+            testAssert(copy.getPosHashAfterMove(loc,pla) == board.pos_hash);
             suicideCount++;
           }
           else {
             testAssert(board.colors[loc] == pla);
+            testAssert(copy.getPosHashAfterMove(loc,pla) == board.pos_hash);
             testAssert(board.getNumLiberties(loc) == copy.getNumLibertiesAfterPlay(loc,pla,1000));
             testAssert(std::min(2,board.getNumLiberties(loc)) == copy.getNumLibertiesAfterPlay(loc,pla,2));
             testAssert(std::min(4,board.getNumLiberties(loc)) == copy.getNumLibertiesAfterPlay(loc,pla,4));
