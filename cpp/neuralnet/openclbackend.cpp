@@ -628,8 +628,16 @@ struct ComputeHandleInternal {
 
     const InitializedDevice* device = computeContext->devicesContext->findGpuExn(gpuIdx);
     clContext = device->context;
-    commandQueue = device->commandQueue;
     deviceId = device->info.deviceId;
+    // Each handle gets its own queue so that multiple server threads on one device do not serialize each other.
+    // Handles share no buffers or kernels, so no other synchronization is needed.
+    {
+      cl_int queueErr;
+      cl_command_queue_properties queueProps =
+        ComputeContext::liveProfilingKernels ? CL_QUEUE_PROFILING_ENABLE : 0;
+      commandQueue = clCreateCommandQueue(clContext, deviceId, queueProps, &queueErr);
+      CHECK_ERR(queueErr);
+    }
     CompiledPrograms* progs = computeContext->compiledProgramsByDeviceId[device->info.deviceId];
     testAssert(progs != NULL);
     tuneParams = progs->tuneParams;
@@ -2432,6 +2440,8 @@ ComputeHandleInternal::~ComputeHandleInternal() {
     if(profileEvents[i] != NULL)
       clReleaseEvent(profileEvents[i]);
   }
+  clFinish(commandQueue);
+  clReleaseCommandQueue(commandQueue);
 }
 
 const TransformerAttentionKernelSet* ComputeHandleInternal::getOrCreateAttnKernels(int qHeadDim, int vHeadDim) {
