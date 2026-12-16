@@ -1099,7 +1099,7 @@ The response will NOT generally wait for all of the effects of the action to tak
 
 This example query specifies a 2-stone handicap game record with certain properties, and requests analysis of turns 0,1,2 of the game, which should produce three results.
 
-Explanation of fields (including some optional fields not present in the above query):
+Explanation of fields (including some optional fields not present in the above query). A field not listed here gets a warning, to help catch typos, unless `warnUnusedFields = false` is set in the config:
 
    * `id (string)`: Required. An arbitrary string identifier for the query.
    * `moves (list of [player string, location string] tuples)`: Required. The moves that were played in the game, in the order they were played.
@@ -1107,7 +1107,7 @@ Explanation of fields (including some optional fields not present in the above q
      * `location` should a string like `"C4"` the same as in the [GTP protocol](http://www.lysator.liu.se/~gunnar/gtp/gtp2-spec-draft2/gtp2-spec.html#SECTION000311000000000000000). KataGo also supports extended column coordinates locations beyond `"Z"`, such as `"AA"`, `"AB"`, `"AC"`, ... Alternatively one can also specify strings like `"(0,13)"` that explicitly give the integer X and Y coordinates.
 #### set_focus
 
-Changes the focus moves (see `focusMoves`, `focusWeights`, and `focusProb` above) of zero or more analysis queries that are queued or currently being analyzed. A query that is currently being analyzed picks up the new focus immediately for its subsequent playouts, without interrupting the search, so its search tree, visit budget, and any time limit continue as they were. Queries that have already finished are unaffected. Required fields:
+Changes the focus moves (see `focusMoves`, `focusWeights`, and `focusProb` above) of zero or more analysis queries that are queued or currently being analyzed. A query that is currently being analyzed picks up the new focus immediately for its subsequent playouts, without interrupting the search, so its search tree, visit budget, and any time limit continue as they were. Queries that have already finished are unaffected. Fields:
 
    * `id (string)`: Required. An arbitrary string identifier for this query.
    * `action (string)`: Required. Should be the string `set_focus`.
@@ -1168,7 +1168,7 @@ The set_focus query itself will result in a response as well, to acknowledge rec
       * `untilDepth` - a positive integer, indicating the ply such that moves are prohibited before that ply.
       * Multiple dicts can specify different `untilDepth` for different sets of moves. The behavior is unspecified if a move is specified more than once with different `untilDepth`.
    * `allowMoves (list of dicts)`: Optional. Same as `avoidMoves` except prohibits all moves EXCEPT the moves specified. At most one dict may be specified per player (so the list may contain at most two dicts, one for `"B"` and one for `"W"`).
-   * `overrideSettings (object)`: Optional. Specify any number of `"paramName":value` entries in this object to override those params from command line `CONFIG_FILE` for this query. Most search parameters can be overriden: `cpuctExploration`, `winLossUtilityFactor`, etc. Some notable parameters include:
+   * `overrideSettings (object)`: Optional. Specify any number of `"paramName":value` entries in this object to override those params from command line `CONFIG_FILE` for this query. Most search parameters can be overriden: `cpuctExploration`, `winLossUtilityFactor`, etc. An empty string value resets a parameter to KataGo's built-in default, ignoring any value for it in the config file. For `maxVisits`, `maxPlayouts`, and `maxTime`, the default is no limit, so the search continues until the query is terminated. Some notable parameters include:
       * `playoutDoublingAdvantage (float)`. A value of PDA from -3 to 3 will adjust KataGo's evaluation to assume that the opponent is NOT of equal strength/compte, but rather that the current player has 2^(PDA) times as many playouts as the opponent. Dynamic versions of this are used to significant effect in handicap games in GTP mode, see [GTP example config](../cpp/configs/gtp_example.cfg).
       * `visitCapContempt (int)`. Model the opponent of the player to move as searching with only this many visits per position (at least 2, or set to 0 to disable). Analysis values then reflect play against such an opponent. Set `visitCapContemptPla` to `B` or `W` to instead specify which player is capped. See [GTP example config](../cpp/configs/gtp_example.cfg), including for other parameters you may want to change along with this one.
       * `wideRootNoise (float)`. See documentation for this parameter in [the example config](../cpp/configs/analysis_example.cfg)
@@ -1474,6 +1474,8 @@ Current fields are:
 
 Currently a few special action queries are supported that direct the analysis engine to do something other than enqueue a new position or set of positions for analysis.
 A special action query is also sent as a JSON object, but with a different set of fields depending on the query.
+
+For special actions that permit additional fields, KataGo echoes those fields back. For `terminate`, `terminate_all`, and `set_focus`, an additional field whose name differs from one of that action's own fields by at most one character, ignoring case (for example, `turnNumber` instead of `turnNumbers`), is treated as a likely typo: the response is an error for that field and the action is not performed. Other additional fields on those three actions are echoed. Cache actions are stricter: an unrecognized field is an error and the action is not performed. Setting `warnUnusedFields = false` in the config disables only the likely-typo check.
 
 #### query_version
 Requests that KataGo report its current version. Required fields:
@@ -1821,7 +1823,7 @@ poll during analysis.
 
 #### terminate
 
-Requests that KataGo terminate zero or more analysis queries without waiting for them to finish normally. When a query is terminated, the engine will make a best effort to halt their analysis as soon as possible, reporting the results of whatever number of visits were performed up to that point. Required fields:
+Requests that KataGo terminate zero or more analysis queries without waiting for them to finish normally. When a query is terminated, the engine will make a best effort to halt their analysis as soon as possible, reporting the results of whatever number of visits were performed up to that point. Fields:
 
    * `id (string)`: Required. An arbitrary string identifier for this query.
    * `action (string)`: Required. Should be the string `terminate`.
@@ -1845,7 +1847,7 @@ The response will NOT generally wait for all of the effects of the action to tak
 
 #### terminate_all
 
-The same as terminate but does not require providing a `terminateId` field and applies to all queries, regardless of their `id`. Required fields:
+The same as terminate but does not require providing a `terminateId` field and applies to all queries, regardless of their `id`. Fields:
 
    * `id (string)`: Required. An arbitrary string identifier for this query.
    * `action (string)`: Required. Should be the string `terminate_all`.

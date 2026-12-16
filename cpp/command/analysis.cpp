@@ -16,6 +16,8 @@
 #include "../core/test.h"
 #include "../main.h"
 
+#include <cmath>
+#include <limits>
 #include <optional>
 
 #include "../external/nlohmann_json/json.hpp"
@@ -92,6 +94,74 @@ struct AnalyzeRequest {
 
 //Used when focusMoves is specified without focusProb.
 static constexpr double DEFAULT_FOCUS_PROB = 0.5;
+
+//Parse a json array of integers from min to max. Elements may also be floats with a whole number value,
+//since some JSON libraries serialize integral-valued numbers as floating point. Refuse values that
+//cannot be represented exactly as int64_t before conversion.
+static bool tryParseIntegerArray(const json& value, int64_t min, int64_t max, vector<int64_t>& out) {
+  out.clear();
+  if(!value.is_array())
+    return false;
+  for(const json& elt: value) {
+    int64_t x;
+    if(elt.is_number_unsigned()) {
+      uint64_t u = elt.get<uint64_t>();
+      if(u > (uint64_t)std::numeric_limits<int64_t>::max())
+        return false;
+      x = (int64_t)u;
+    }
+    else if(elt.is_number_integer()) {
+      x = elt.get<int64_t>();
+    }
+    else if(elt.is_number_float()) {
+      double d = elt.get<double>();
+      //Check the conversion boundary before casting: 2^63 is exactly representable as a double,
+      //while INT64_MAX is not. The upper endpoint must therefore be exclusive.
+      if(!std::isfinite(d) || d != std::floor(d) ||
+         d < -9223372036854775808.0 || d >= 9223372036854775808.0)
+        return false;
+      x = (int64_t)d;
+    }
+    else {
+      return false;
+    }
+    if(x < min || x > max)
+      return false;
+    out.push_back(x);
+  }
+  return true;
+}
+
+static bool tryParseIntArray(const json& value, vector<int>& out) {
+  vector<int64_t> values;
+  out.clear();
+  if(!tryParseIntegerArray(
+       value, std::numeric_limits<int>::min(), std::numeric_limits<int>::max(), values
+     ))
+    return false;
+  out.assign(values.begin(), values.end());
+  return true;
+}
+
+//Number of single-character insertions, deletions, or substitutions to turn one string into the other, ignoring case.
+static int caseInsensitiveEditDistance(const string& a, const string& b) {
+  const string x = Global::toLower(a);
+  const string y = Global::toLower(b);
+  vector<int> prev(y.size()+1);
+  vector<int> cur(y.size()+1);
+  for(size_t j = 0; j <= y.size(); j++)
+    prev[j] = (int)j;
+  for(size_t i = 1; i <= x.size(); i++) {
+    cur[0] = (int)i;
+    for(size_t j = 1; j <= y.size(); j++) {
+      const int substituteCost = prev[j-1] + (x[i-1] == y[j-1] ? 0 : 1);
+      cur[j] = std::min(substituteCost, std::min(prev[j] + 1, cur[j-1] + 1));
+    }
+    std::swap(prev,cur);
+  }
+  return prev[y.size()];
+}
+
 // Consume every visit target reached by this snapshot. Requests are analyzed by one AsyncBot
 // callback worker at a time, and the final renderer runs only after that worker has joined, so
 // this index has a single writer and needs no additional synchronization.
@@ -383,7 +453,7 @@ int MainCmds::analysis(const vector<string>& args) {
     patternBonusTable = std::move(tables[0]);
   }
 
-  const int analysisPVLen = cfg.contains("analysisPVLen") ? cfg.getInt("analysisPVLen",1,100) : 15;
+  const int analysisPVLen = cfg.contains("analysisPVLen") ? cfg.getInt("analysisPVLen",1,1000) : 15;
   const bool assumeMultipleStartingBlackMovesAreHandicap =
     cfg.contains("assumeMultipleStartingBlackMovesAreHandicap") ? cfg.getBool("assumeMultipleStartingBlackMovesAreHandicap") : true;
   const bool preventEncore = cfg.contains("preventCleanupPhase") ? cfg.getBool("preventCleanupPhase") : true;
@@ -531,6 +601,15 @@ int MainCmds::analysis(const vector<string>& args) {
     "focusWeights",
     "focusProb",
     "targetId"
+  };
+
+  //Fields of the special actions that apply to every matching query unless an optional field narrows them down.
+  //For these actions, a field whose name is a likely typo of one of the action's own fields is an error,
+  //since otherwise the action could terminate or change more requests than intended.
+  const std::map<std::string,std::set<std::string>> broadActionKeys = {
+    {"terminate", {"terminateId","turnNumbers"}},
+    {"terminate_all", {"turnNumbers"}},
+    {"set_focus", {"targetId","turnNumbers","focusMoves","focusWeights","focusProb"}},
   };
 
   ThreadSafeQueue<string*> toWriteQueue;
@@ -914,6 +993,30 @@ int MainCmds::analysis(const vector<string>& args) {
       //Special actions
       if(input.find("action") != input.end() && input["action"].is_string()) {
         string action = input["action"].get<string>();
+        auto broadActionKeysIter = broadActionKeys.find(action);
+        if(warnUnusedFields && broadActionKeysIter != broadActionKeys.end()) {
+          const std::set<string>& actionKeys = broadActionKeysIter->second;
+          string typoField;
+          string typoOf;
+          for(auto it = input.begin(); it != input.end() && typoField.empty(); ++it) {
+            if(it.key() == "id" || it.key() == "action" || actionKeys.find(it.key()) != actionKeys.end())
+              continue;
+            for(const string& actionKey: actionKeys) {
+              if(caseInsensitiveEditDistance(it.key(), actionKey) <= 1) {
+                typoField = it.key();
+                typoOf = actionKey;
+                break;
+              }
+            }
+          }
+          if(!typoField.empty()) {
+            reportErrorForId(
+              rbase.id, typoField,
+              "Field looks like a typo of '" + typoOf + "', so the '" + action + "' action was not performed (set warnUnusedFields=false in the config to disable this check)"
+            );
+            continue;
+          }
+        }
         //The cache actions are the ones that DO mean something by "model": it selects whose cache
         //-- and therefore whose files -- the action addresses. Every other action is unchanged.
         const bool isCacheAction =
@@ -1031,14 +1134,11 @@ int MainCmds::analysis(const vector<string>& args) {
           bool hasTurnNumbers = false;
           vector<int> turnNumbers;
           if(input.find("turnNumbers") != input.end()) {
-            try {
-              turnNumbers = input["turnNumbers"].get<vector<int> >();
-              hasTurnNumbers = true;
-            }
-            catch(nlohmann::detail::exception&) {
+            if(!tryParseIntArray(input["turnNumbers"], turnNumbers)) {
               reportErrorForId(rbase.id, "turnNumbers", "If provided, must be an array of integers indicating turns to terminate");
               continue;
             }
+            hasTurnNumbers = true;
           }
 
           vector<string> closedResponses;
@@ -1062,14 +1162,11 @@ int MainCmds::analysis(const vector<string>& args) {
           bool hasTurnNumbers = false;
           vector<int> turnNumbers;
           if(input.find("turnNumbers") != input.end()) {
-            try {
-              turnNumbers = input["turnNumbers"].get<vector<int> >();
-              hasTurnNumbers = true;
-            }
-            catch(nlohmann::detail::exception&) {
+            if(!tryParseIntArray(input["turnNumbers"], turnNumbers)) {
               reportErrorForId(rbase.id, "turnNumbers", "If provided, must be an array of integers indicating turns to terminate");
               continue;
             }
+            hasTurnNumbers = true;
           }
 
           vector<string> closedResponses;
@@ -1203,14 +1300,11 @@ int MainCmds::analysis(const vector<string>& args) {
           bool hasTurnNumbers = false;
           vector<int> turnNumbers;
           if(input.find("turnNumbers") != input.end()) {
-            try {
-              turnNumbers = input["turnNumbers"].get<vector<int> >();
-              hasTurnNumbers = true;
-            }
-            catch(nlohmann::detail::exception&) {
+            if(!tryParseIntArray(input["turnNumbers"], turnNumbers)) {
               reportErrorForId(rbase.id, "turnNumbers", "If provided, must be an array of integers indicating turns to change the focus of");
               continue;
             }
+            hasTurnNumbers = true;
           }
 
           vector<string> focusMoveStrs;
@@ -1278,7 +1372,7 @@ int MainCmds::analysis(const vector<string>& args) {
           pushToWrite(new string(input.dump()));
         }
         else {
-          reportError("'action' field must be 'query_version', 'query_search_params', 'query_models', 'clear_cache', 'cache_attach', 'cache_detach', 'cache_dump', 'cache_stats', 'terminate', 'terminate_all' or 'set_focus'");
+          reportErrorForId(rbase.id, "action", "'action' field must be 'query_version', 'query_search_params', 'query_models', 'clear_cache', 'cache_attach', 'cache_detach', 'cache_dump', 'cache_stats', 'terminate', 'terminate_all' or 'set_focus'");
         }
 
         continue;
@@ -1572,10 +1666,7 @@ int MainCmds::analysis(const vector<string>& args) {
       vector<bool> shouldAnalyze(moveHistory.size()+1,false);
       if(input.find("analyzeTurns") != input.end()) {
         vector<int> analyzeTurns;
-        try {
-          analyzeTurns = input["analyzeTurns"].get<vector<int> >();
-        }
-        catch(nlohmann::detail::exception&) {
+        if(!tryParseIntArray(input["analyzeTurns"], analyzeTurns)) {
           reportErrorForId(rbase.id, "analyzeTurns", "Must specify an array of integers indicating turns to analyze");
           continue;
         }
@@ -1600,10 +1691,10 @@ int MainCmds::analysis(const vector<string>& args) {
       std::map<int,int64_t> priorities;
       if(input.find("priorities") != input.end()) {
         vector<int64_t> prioritiesVec;
-        try {
-          prioritiesVec = input["priorities"].get<vector<int64_t> >();
-        }
-        catch(nlohmann::detail::exception&) {
+        if(!tryParseIntegerArray(
+             input["priorities"], std::numeric_limits<int64_t>::min(),
+             std::numeric_limits<int64_t>::max(), prioritiesVec
+           )) {
           reportErrorForId(rbase.id, "priorities", "Must specify an array of integers indicating priorities");
           continue;
         }
@@ -1611,7 +1702,11 @@ int MainCmds::analysis(const vector<string>& args) {
           reportErrorForId(rbase.id, "priorities", "Can only specify when also specifying analyzeTurns");
           continue;
         }
-        vector<int> analyzeTurns = input["analyzeTurns"].get<vector<int> >();
+        vector<int> analyzeTurns;
+        if(!tryParseIntArray(input["analyzeTurns"], analyzeTurns)) {
+          reportErrorForId(rbase.id, "analyzeTurns", "Must specify an array of integers indicating turns to analyze");
+          continue;
+        }
         if(prioritiesVec.size() != analyzeTurns.size()) {
           reportErrorForId(rbase.id, "priorities", "Must be of matching length to analyzeTurns");
           continue;
@@ -1702,27 +1797,42 @@ int MainCmds::analysis(const vector<string>& args) {
           overrideSettings[it.key()] = it.value().is_string() ? it.value().get<string>(): it.value().dump(); // always convert to string
         }
 
-        // Reload settings to allow overrides
+        // Reload settings to allow overrides. Mutex key sets make mutually exclusive alternatives
+        // replace one another atomically rather than leaving a contradictory config behind.
         if(!overrideSettings.empty()) {
           try {
             ConfigParser localCfg(cfg);
-            //Ignore any unused keys in the ORIGINAL config
+            //Ignore any unused keys in the ORIGINAL config, but not the overridden ones, so that
+            //overrides of keys only read at startup are still reported as unused.
             localCfg.markAllKeysUsedWithPrefix("");
-            localCfg.overrideKeys(overrideSettings);
+            localCfg.overrideKeys(overrideSettings,Setup::getMutexKeySets());
+            for(auto it = overrideSettings.begin(); it != overrideSettings.end(); ++it)
+              localCfg.unsetUsedKey(it->first);
+            localCfg.applyAlias("numSearchThreadsPerAnalysisThread", "numSearchThreads");
             loadParams(localCfg, rbase.params, rbase.perspective, defaultPerspective);
             SearchParams::failIfParamsDifferOnUnchangeableParameter(defaultParams,rbase.params);
-            //Soft failure on unused override keys newly present in the config
+            //Unknown keys and parameters that cannot be changed per query are reported, not ignored.
             vector<string> unusedKeys = localCfg.unusedKeys();
             if(unusedKeys.size() > 0) {
-              reportWarningForId(rbase.id, "overrideSettings", string("Unknown config params: ") + Global::concat(unusedKeys,","));
+              reportWarningForId(
+                rbase.id, "overrideSettings",
+                string("Unknown config params, or params that cannot be changed per query: ") +
+                  Global::concat(unusedKeys,",")
+              );
             }
-            ostringstream out;
-            //The request's own model, not the primary one: this check decides whether THIS request
-            //is honored, and asking a net the request did not name is the wrong-net service in the
-            //quietest register of all -- it does not serve a wrong evaluation, it refuses or admits
-            //a request on evidence from the wrong net.
-            if(Setup::maybeWarnHumanSLParams(rbase.params,modelHosts.searchableEval(rbase.modelIdx),humanEval,out,NULL)) {
-              throw StringError(out.str());
+
+            //Only check the query's own humanSLProfile. A profile from the startup config was
+            //already checked at startup, and this decision must use the evaluator this request
+            //resolved rather than the primary evaluator.
+            const auto profileIt = overrideSettings.find("humanSLProfile");
+            const bool settingHumanSLProfile =
+              profileIt != overrideSettings.end() && !profileIt->second.empty();
+            if(settingHumanSLProfile) {
+              ostringstream out;
+              if(Setup::maybeWarnHumanSLParams(
+                   rbase.params,modelHosts.searchableEval(rbase.modelIdx),humanEval,out,NULL
+                 ))
+                throw StringError(out.str());
             }
           }
           catch(const StringError& exception) {
