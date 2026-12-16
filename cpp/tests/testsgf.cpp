@@ -1836,6 +1836,23 @@ MoveNum: 1 HASH: 6D3FECD79FBE0D23D46B38EFCF8EAB6D
     cout << "Sgf komi range tests passed" << endl;
   }
 
+  {
+    auto parseOrdinaryKomi = [](const string& app, const string& komi) {
+      std::unique_ptr<CompactSgf> sgf = CompactSgf::parse(
+        "(;FF[4]GM[1]AP[" + app + "]SZ[9]KM[" + komi + "])"
+      );
+      return sgf->getRulesOrFailAllowUnspecified(Rules()).komi;
+    };
+    for(const string& app : {string("foxwq"),string("SGFC:2.0")}) {
+      testAssert(parseOrdinaryKomi(app,"5.5") == 5.5f);
+      testAssert(parseOrdinaryKomi(app,"0.5") == 0.5f);
+      testAssert(parseOrdinaryKomi(app,"6") == 6.0f);
+      testAssert(parseOrdinaryKomi(app,"0") == 0.0f);
+      testAssert(parseOrdinaryKomi(app,"-5.5") == -5.5f);
+    }
+    cout << "Sgf ordinary foxwq and SGFC komi tests passed" << endl;
+  }
+
 }
 
 
