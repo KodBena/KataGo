@@ -57,6 +57,104 @@ static void propertyFail(const char* msg) {
   propertyFail(string(msg));
 }
 
+// SGF KM is a format-dependent external representation, not yet a Rules::komi.
+// Keep its source encoding attached to the raw number until decoding has produced
+// a value that satisfies the canonical user-komi range.
+namespace {
+struct RawSgfKomiValue {
+  explicit RawSgfKomiValue(float value): value(value) {}
+  float value;
+};
+
+enum class SgfKomiEncoding {
+  Ordinary,
+  FoxWq,
+  Sgfc20,
+  GoGoDQuarter,
+};
+
+struct SgfKomiSource {
+  SgfKomiEncoding encoding;
+  RawSgfKomiValue rawValue;
+
+  SgfKomiSource(SgfKomiEncoding encoding, RawSgfKomiValue rawValue)
+    : encoding(encoding), rawValue(rawValue)
+  {}
+};
+
+class CanonicalSgfKomi {
+ public:
+  static CanonicalSgfKomi decode(const SgfKomiSource& source, const string& originalText) {
+    float value = source.rawValue.value;
+    switch(source.encoding) {
+    case SgfKomiEncoding::Ordinary:
+      if(!Rules::komiIsIntOrHalfInt(value))
+        propertyFail("Komi in sgf is not integer or half-integer");
+      break;
+
+    case SgfKomiEncoding::FoxWq:
+    case SgfKomiEncoding::Sgfc20:
+      if(!Rules::komiIsIntOrHalfInt(value))
+        propertyFail("Komi in sgf is not integer or half-integer");
+      if(value == 175)
+        value = 3.5f;
+      else if(value == 225 || value == 450)
+        value = 4.5f;
+      else if(value == 550 || value == 275)
+        value = 5.5f;
+      else if(value == 325 || value == 650)
+        value = 6.5f;
+      else if(value == 375 || value == 750)
+        value = 7.5f;
+      else if(value == 350 || value == 700)
+        value = 7.0f;
+      else if(value >= -20.0f && value <= 20.0f) {
+        // These applications also write ordinary komi values.
+      }
+      else
+        propertyFail("Currently no case implemented for foxwq or SGFC komi: " + Global::floatToString(value));
+      break;
+
+    case SgfKomiEncoding::GoGoDQuarter:
+      value *= 2.0f;
+      break;
+    }
+
+    if(!(value >= Rules::MIN_USER_KOMI && value <= Rules::MAX_USER_KOMI))
+      propertyFail("Komi in sgf is out of range: " + originalText);
+    return CanonicalSgfKomi(value);
+  }
+
+  float value() const { return canonicalValue; }
+
+ private:
+  explicit CanonicalSgfKomi(float value): canonicalValue(value) {}
+  float canonicalValue;
+};
+
+static SgfKomiEncoding determineSgfKomiEncoding(const SgfNode& node, float rawValue) {
+  if(!Rules::komiIsIntOrHalfInt(rawValue) &&
+     Rules::komiIsIntOrHalfInt(rawValue * 2.0f) &&
+     node.hasProperty("US") && node.hasProperty("RU") &&
+     Global::isPrefix(node.getSingleProperty("US"),"GoGoD") &&
+     (
+       Global::toLower(node.getSingleProperty("RU")) == "chinese" ||
+       Global::toLower(node.getSingleProperty("RU")) == "chinese, pair go"
+     )
+  )
+    return SgfKomiEncoding::GoGoDQuarter;
+
+  if(node.hasProperty("AP")) {
+    const auto applications = node.getProperties("AP");
+    if(contains(applications,"foxwq"))
+      return SgfKomiEncoding::FoxWq;
+    if(contains(applications,"SGFC:2.0"))
+      return SgfKomiEncoding::Sgfc20;
+  }
+  return SgfKomiEncoding::Ordinary;
+}
+}
+
 static int parseSgfCoord(char c) {
   if(c >= 'a' && c <= 'z')
     return (int)c - (int)'a';
@@ -483,58 +581,24 @@ float SgfNode::getKomiOrFail() const {
 }
 
 float SgfNode::getKomiOrDefault(float defaultKomi) const {
-   //Default, if SGF doesn't specify
+  //Absence is the only case in which the caller's default is used. A present but malformed
+  //or unsupported KM value must remain an error, not collapse into the same state as absence.
   if(!hasProperty("KM"))
     return defaultKomi;
 
-  float komi;
-  bool suc = Global::tryStringToFloat(getSingleProperty("KM"), komi);
-  if(!suc)
+  const string originalText = getSingleProperty("KM");
+  float rawValue;
+  if(!Global::tryStringToFloat(originalText, rawValue))
     propertyFail("Could not parse komi in sgf");
-  //Also rejects NaN. Checked before anything converts komi to an integer, which would be undefined for huge values.
-  //Only a coarse bound here: foxwq and SGFC files write komi such as 7.5 as KM[750], which is decoded below, so the
-  //range accepted elsewhere is checked at the end, on the decoded komi.
-  if(!(komi >= -1e6f && komi <= 1e6f))
-    propertyFail("Komi in sgf is out of range: " + getSingleProperty("KM"));
+  //Reject NaN and extreme values before any normalization or integer conversion.
+  if(!(rawValue >= -1e6f && rawValue <= 1e6f))
+    propertyFail("Komi in sgf is out of range: " + originalText);
 
-  if(!Rules::komiIsIntOrHalfInt(komi)) {
-    //Hack - if the komi is a quarter integer and it looks like a Chinese GoGoD file, then double komi and accept
-    if(Rules::komiIsIntOrHalfInt(komi*2.0f) && hasProperty("US") && hasProperty("RU") &&
-       Global::isPrefix(getSingleProperty("US"),"GoGoD") &&
-       (
-         Global::toLower(getSingleProperty("RU")) == "chinese" ||
-         Global::toLower(getSingleProperty("RU")) == "chinese, pair go"
-       )
-    )
-      komi *= 2.0f;
-    else
-      propertyFail("Komi in sgf is not integer or half-integer");
-  }
-
-  //Hack - check for foxwq or SGFC sgfs with weird komis
-  if(hasProperty("AP")) {
-    auto ap = getProperties("AP");
-    if (contains(ap,"foxwq") || contains(ap, "SGFC:2.0")) {
-      if(komi == 550 || komi == 275)
-        komi = 5.5f;
-      else if(komi == 325 || komi == 650)
-        komi = 6.5f;
-      else if(komi == 375 || komi == 750)
-        komi = 7.5f;
-      else if(komi == 350 || komi == 700)
-        komi = 7.0f;
-      else if(komi >= -20.0f && komi <= 20.0f) {
-        //Already an ordinary komi, use it as is
-      }
-      else
-        propertyFail("Currently no case implemented for foxwq or SGFC komi: " + Global::floatToString(komi));
-    }
-  }
-
-  if(!(komi >= Rules::MIN_USER_KOMI && komi <= Rules::MAX_USER_KOMI))
-    propertyFail("Komi in sgf is out of range: " + getSingleProperty("KM"));
-
-  return komi;
+  const SgfKomiSource source(
+    determineSgfKomiEncoding(*this,rawValue),
+    RawSgfKomiValue(rawValue)
+  );
+  return CanonicalSgfKomi::decode(source,originalText).value();
 }
 
 int Sgf::getHandicapValue() const {
@@ -1908,23 +1972,20 @@ Rules CompactSgf::getRulesOrFailAllowUnspecified(const Rules& defaultRules) cons
 }
 
 Rules CompactSgf::getRulesOrWarn(const Rules& defaultRules, const std::function<void(const string& msg)>& f) const {
+  //A supplied KM is parsed at the boundary before the tolerant RU fallback. A malformed KM
+  //is not the same state as an absent KM and must not silently become defaultRules.komi.
+  const bool hasKomi = rootNode.hasProperty("KM");
+  const float suppliedKomi = hasKomi ? rootNode.getKomiOrFail() : defaultRules.komi;
+
   if(!hasRules()) {
     Rules rules = defaultRules;
-    if(rootNode.hasProperty("KM")) {
-      try {
-        rules.komi = rootNode.getKomiOrFail();
-      }
-      catch(const std::exception& e) {
-        f("Sgf has no rules, also there was an error parsing komi, using default rules: " + rules.toString());
-        return rules;
-      }
+    if(hasKomi) {
+      rules.komi = suppliedKomi;
       f("Sgf has no rules, using default rules with SGF-specified komi: " + rules.toString());
-      return rules;
     }
-    else {
+    else
       f("Sgf has no rules or komi, using default rules: " + rules.toString());
-      return rules;
-    }
+    return rules;
   }
 
   Rules rules;
@@ -1933,24 +1994,14 @@ Rules CompactSgf::getRulesOrWarn(const Rules& defaultRules, const std::function<
   }
   catch(const std::exception& e) {
     rules = defaultRules;
-    if(rootNode.hasProperty("KM")) {
-      try {
-        rules.komi = rootNode.getKomiOrFail();
-      }
-      catch(const std::exception&) {}
-    }
+    if(hasKomi)
+      rules.komi = suppliedKomi;
     f("WARNING: using default rules " + rules.toString() + " because could not parse sgf rules: " + e.what());
     return rules;
   }
 
-  if(rootNode.hasProperty("KM")) {
-    try {
-      rules.komi = rootNode.getKomiOrFail();
-    }
-    catch(const std::exception& e) {
-      f("There was an error parsing komi, using default komi with rules: " + rules.toString());
-    }
-  }
+  if(hasKomi)
+    rules.komi = suppliedKomi;
   return rules;
 }
 
