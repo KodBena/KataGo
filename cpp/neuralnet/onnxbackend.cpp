@@ -972,6 +972,7 @@ struct StartupCheckErrors {
     return s;
   }
 };
+
 static vector<StartupCheckCase> makeStartupCheckCases(const ModelDesc& desc, int nnXLen, int nnYLen, bool requireExactNNLen) {
   const int inputsVersion = NNModelVersion::getInputsVersion(desc.modelVersion);
   const int area = nnXLen * nnYLen;
