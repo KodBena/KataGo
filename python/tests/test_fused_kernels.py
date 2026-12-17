@@ -21,7 +21,7 @@ import pytest
 import torch
 
 cuda_available = torch.cuda.is_available()
-pytestmark = pytest.mark.skipif(not cuda_available, reason="requires CUDA")
+requires_cuda = pytest.mark.skipif(not cuda_available, reason="requires CUDA")
 
 
 def _rel(a, b):
@@ -30,6 +30,7 @@ def _rel(a, b):
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("m", [4096, 4096 + 37])  # second one exercises the row mask
+@requires_cuda
 def test_fused_swiglu_matches_reference(dtype, m):
     from katago.train.fused_swiglu import fused_swiglu, reference_swiglu
 
@@ -118,6 +119,7 @@ def _grad_rel(ga, gb):
     return (d / a).item()
 
 
+@requires_cuda
 def test_fused_projections_match_separate_fp32():
     dev = torch.device("cuda")
     prev = torch.backends.cuda.matmul.allow_tf32
@@ -132,6 +134,7 @@ def test_fused_projections_match_separate_fp32():
     assert _grad_rel(grads_fused, grads_sep) < 1e-5
 
 
+@requires_cuda
 def test_fused_swiglu_kernel_in_ffn_block_under_autocast():
     dev = torch.device("cuda")
     prev = torch.backends.cuda.matmul.allow_tf32
@@ -156,6 +159,7 @@ def test_fused_swiglu_kernel_in_ffn_block_under_autocast():
     (torch.float16, 5, 19, 6, 32, 32),   # odd batch exercises the batch-chunk tail of the backward
     (torch.bfloat16, 3, 9, 6, 32, 16),   # value head dim != query head dim, small board
 ])
+@requires_cuda
 def test_fused_rope_backward_matches_autograd(dtype, batch, pos_len, heads, head_dim, v_head_dim):
     from katago.train.fused_rope import learnable_rope_qkv
     from katago.train.model_pytorch import compute_learnable_rope_cos_sin, apply_learnable_rotary_emb
@@ -209,6 +213,7 @@ def test_fused_rope_backward_matches_autograd(dtype, batch, pos_len, heads, head
     (torch.float16, 5, 19, 6, 32, 32),
     (torch.bfloat16, 3, 9, 6, 32, 16),
 ])
+@requires_cuda
 def test_fused_rope_qkn_matches_autograd(dtype, batch, pos_len, heads, head_dim, v_head_dim):
     from katago.train.fused_rope import learnable_rope_qkn
     from katago.train.model_pytorch import compute_learnable_rope_cos_sin, apply_learnable_rotary_emb
@@ -271,6 +276,7 @@ def test_fused_rope_qkn_matches_autograd(dtype, batch, pos_len, heads, head_dim,
     (torch.float16, 6, 2),
     (torch.float16, 7, 7),
 ])
+@requires_cuda
 def test_fused_rope_penalty_norms_match_autograd(qk_norm, dtype, batch, norm_batch):
     """learnable_rope_qkv / learnable_rope_qkn with norm_batch > 0: the returned squared row norms of
     the output Q and K and the gradients through them match autograd of a plain PyTorch reference."""
@@ -331,6 +337,7 @@ def test_fused_rope_penalty_norms_match_autograd(qk_norm, dtype, batch, norm_bat
 
 
 @pytest.mark.parametrize("heads", [12, 6])
+@requires_cuda
 def test_flex_kernel_options_match_default(heads):
     """The flex attention kernel_options from get_flex_kernel_options (tuned tiles and
     BLOCKS_ARE_CONTIGUOUS) give the same outputs and gradients as flex's defaults on real mixed-board
@@ -389,6 +396,7 @@ def test_flex_kernel_options_match_default(heads):
     ("b10c384h6nbttflrs-fson-silu", 128, True),
     ("b10c384h6nbttflrs-fson-silu", 128, False),
 ])
+@requires_cuda
 def test_compiled_model_matches_eager(model_kind, batch, per_block, monkeypatch):
     """A model compiled the way training compiles it gives the same gradients as eager, with the
     per-block trunk (fused kernels on) and as a single graph (fused attention kernels turned off by
@@ -445,6 +453,7 @@ def test_compiled_model_matches_eager(model_kind, batch, per_block, monkeypatch)
     (torch.bfloat16, 8, 32),
     (torch.float16, 4, 64),
 ])
+@requires_cuda
 def test_board_attention_matches_reference(dtype, heads, head_dim):
     """katago.train.board_attention matches an fp32 masked-softmax reference in output and gradients on real
     mixed-board masks, as closely as flex attention does."""
@@ -482,6 +491,7 @@ def test_board_attention_matches_reference(dtype, heads, head_dim):
         assert _rel(torch.where(onboard, a.float(), 0.0), torch.where(onboard, b, 0.0)) < tol
 
 
+@requires_cuda
 def test_board_attention_in_model_matches_flex(monkeypatch):
     """A transformer model gives the same outputs and gradients with KATAGO_ATTENTION_KERNEL=board as with flex
     attention, under fp16 autocast, relative to their common difference from fp32."""
@@ -523,6 +533,7 @@ def test_board_attention_in_model_matches_flex(monkeypatch):
     (torch.float16, 4, 64),
     (torch.float32, 12, 32),
 ])
+@requires_cuda
 def test_board_attention_varlen_matches_reference(dtype, heads, head_dim):
     """board_attention_varlen on a packed sequence of boards of mixed sizes matches fp32 attention computed
     separately per board, in output and gradients."""
@@ -555,6 +566,7 @@ def test_board_attention_varlen_matches_reference(dtype, heads, head_dim):
 
 
 @pytest.mark.parametrize("qk_norm,amp_dtype", [(False, torch.float16), (True, torch.float16), (False, torch.bfloat16)])
+@requires_cuda
 def test_packed_tokens_match_unpacked(qk_norm, amp_dtype):
     """The packed-token trunk (Model.packed_tokens) gives the same outputs and gradients as the unpacked per-block
     path: closely in fp32, and under autocast relative to their common difference from fp32. On mixed board sizes
@@ -629,6 +641,7 @@ def test_packed_tokens_match_unpacked(qk_norm, amp_dtype):
 
 
 @pytest.mark.parametrize("qk_norm", [False, True])
+@requires_cuda
 def test_rope_packed_positions_match_unpacked(qk_norm):
     """The fused RoPE ops with per-token positions on a packed sequence (pos argument) match the unpacked ops on the
     same boards in fp32: rotated outputs, squared norms laid out by board position, and gradients with respect to
@@ -700,6 +713,7 @@ def _persistent_swiglu_available():
 @pytest.mark.skipif(not _persistent_swiglu_available(), reason="persistent SwiGLU kernels need compute capability 9.0+")
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("m,k,n", [(80864, 384, 1152), (1000, 256, 768), (77, 384, 1152)])
+@requires_cuda
 def test_persistent_swiglu_matches_reference(monkeypatch, dtype, m, k, n):
     """The persistent SwiGLU kernels (interleaved weights) give the same output and input/weight gradients as an fp32
     reference, as closely as the default fused kernel, including row counts that do not fill the last tile."""
@@ -739,6 +753,7 @@ def test_persistent_swiglu_matches_reference(monkeypatch, dtype, m, k, n):
 
 
 @pytest.mark.parametrize("skip_empty", [False, True])
+@requires_cuda
 def test_board_attention_keys_not_at_start(monkeypatch, skip_empty):
     """board_attention stays exact when the first key blocks of a row hold no valid key (not the case for KataGo
     boards, which start at position 0, but the kernels should not depend on it), with and without skipping empty
