@@ -1987,7 +1987,7 @@ xo.o.
       std::unique_ptr<CompactSgf> sgf = CompactSgf::parse(
         "(;FF[4]GM[1]SZ[9]US[GoGoD]RU[" + rules + "]KM[3.75])"
       );
-      return sgf->getRulesOrFailAllowUnspecified(Rules()).komi;
+      return sgf->rootNode.getKomiOrFail();
     };
     testAssert(goGoDKomi("Chinese") == 7.5f);
     testAssert(goGoDKomi("Chinese, pair Go") == 7.5f);
