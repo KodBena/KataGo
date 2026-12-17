@@ -1,3 +1,6 @@
+#include <algorithm>
+#include <chrono>
+
 #include "../search/asyncbot.h"
 
 #include "../core/test.h"
@@ -5,6 +8,37 @@
 #include "../search/reportedsearchvalues.h"
 
 using namespace std;
+
+// A retry after root values are unavailable must have a strictly positive duration.
+// With callbackLoopShouldStop false, wait_for releases callbackLock while waiting and reacquires
+// it before returning, even when the deadline has already expired. A zero-duration retry can
+// immediately re-enter the loop and contend again for controlMutex. The search thread needs that
+// mutex to set callbackLoopShouldStop and notify this loop, so repeated immediate reacquisition
+// can starve shutdown. The positive minimum prevents zero-delay polling; it does not guarantee
+// mutex fairness or establish a hard shutdown-latency bound.
+namespace {
+class NonZeroRootValuesRetryDelay {
+ public:
+  static NonZeroRootValuesRetryDelay afterUnavailable(double previousDelaySeconds, double capSeconds) {
+    constexpr double MINIMUM_RETRY_SECONDS = 0.001;
+    const double nextDelaySeconds = previousDelaySeconds * 1.25 + MINIMUM_RETRY_SECONDS;
+    const double boundedDelaySeconds =
+      std::max(std::min(nextDelaySeconds,capSeconds),MINIMUM_RETRY_SECONDS);
+    return NonZeroRootValuesRetryDelay(std::chrono::duration<double>(boundedDelaySeconds));
+  }
+
+  std::chrono::duration<double> duration() const {
+    return delay;
+  }
+
+ private:
+  explicit NonZeroRootValuesRetryDelay(std::chrono::duration<double> delay)
+    : delay(delay)
+  {}
+
+  std::chrono::duration<double> delay;
+};
+}
 
 static void searchThreadLoop(AsyncBot* asyncBot, Logger* logger) {
   try {
@@ -578,12 +612,10 @@ void AsyncBot::internalSearchThreadLoop() {
         if(!gotReportYet) {
           ReportedSearchValues unusedVals;
           if(!search->getRootValues(unusedVals)) {
-            periodToWait = periodToWait * 1.25 + 0.001;
-            double cap = std::max(firstCallbackAfter, (callbackPeriod < 0 ? 1.0 : callbackPeriod));
-            //Always wait a little. With a cap of zero this loop would never release controlMutex, since wait_for
-            //with a zero duration may return without unlocking, and a search that ends before it has any root
-            //values could then never stop this loop.
-            periodToWait = std::max(std::min(periodToWait,cap),0.001);
+            const double cap = std::max(firstCallbackAfter, (callbackPeriod < 0 ? 1.0 : callbackPeriod));
+            const NonZeroRootValuesRetryDelay retryDelay =
+              NonZeroRootValuesRetryDelay::afterUnavailable(periodToWait,cap);
+            periodToWait = retryDelay.duration().count();
             continue;
           }
           gotReportYet = true;

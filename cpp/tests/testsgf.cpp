@@ -1937,42 +1937,143 @@ xo.o.
   }
 
   {
-    //Komi outside the range accepted elsewhere is a parse error rather than undefined behavior.
+    //Raw KM is decoded according to its tagged application encoding before it becomes canonical Rules::komi.
     auto komiFails = [](const string& km) {
       std::unique_ptr<CompactSgf> sgf = CompactSgf::parse("(;FF[4]GM[1]SZ[9]KM[" + km + "])");
       try {
         sgf->getRulesOrFailAllowUnspecified(Rules());
       }
-      catch(const StringError&) {
+      catch(const std::exception&) {
         return true;
       }
       return false;
     };
     testAssert(!komiFails("6.5"));
     testAssert(!komiFails("-400"));
+    testAssert(!komiFails("400"));
     testAssert(komiFails("1e20"));
+    testAssert(komiFails("500"));
     testAssert(komiFails("-500"));
     testAssert(komiFails("nan"));
 
-    //foxwq and SGFC files write komi such as 7.5 as KM[750]. The range is that of the decoded komi.
-    auto foxKomi = [](const string& km) {
-      std::unique_ptr<CompactSgf> sgf = CompactSgf::parse("(;FF[4]GM[1]SZ[9]AP[foxwq]KM[" + km + "])");
+    auto encodedKomi = [](const string& application, const string& km) {
+      std::unique_ptr<CompactSgf> sgf = CompactSgf::parse(
+        "(;FF[4]GM[1]SZ[9]AP[" + application + "]KM[" + km + "])"
+      );
       return sgf->getRulesOrFailAllowUnspecified(Rules()).komi;
     };
-    testAssert(foxKomi("275") == 5.5f);
-    testAssert(foxKomi("375") == 7.5f);
-    testAssert(foxKomi("550") == 5.5f);
-    testAssert(foxKomi("650") == 6.5f);
-    testAssert(foxKomi("700") == 7.0f);
-    testAssert(foxKomi("750") == 7.5f);
-    testAssert(foxKomi("7.5") == 7.5f);
-    //They may also write an ordinary komi, which is used as is.
-    testAssert(foxKomi("5.5") == 5.5f);
-    testAssert(foxKomi("0.5") == 0.5f);
-    testAssert(foxKomi("6") == 6.0f);
-    testAssert(foxKomi("0") == 0.0f);
-    testAssert(foxKomi("-5.5") == -5.5f);
-    cout << "Sgf komi range tests passed" << endl;
+    for(const string& application: {string("foxwq"), string("SGFC:2.0")}) {
+      //Both recognized application encodings accept the complete supported scaled-value table.
+      testAssert(encodedKomi(application,"175") == 3.5f);
+      testAssert(encodedKomi(application,"225") == 4.5f);
+      testAssert(encodedKomi(application,"450") == 4.5f);
+      testAssert(encodedKomi(application,"275") == 5.5f);
+      testAssert(encodedKomi(application,"375") == 7.5f);
+      testAssert(encodedKomi(application,"550") == 5.5f);
+      testAssert(encodedKomi(application,"650") == 6.5f);
+      testAssert(encodedKomi(application,"700") == 7.0f);
+      testAssert(encodedKomi(application,"750") == 7.5f);
+      //The formats may also contain ordinary komi values.
+      testAssert(encodedKomi(application,"7.5") == 7.5f);
+      testAssert(encodedKomi(application,"5.5") == 5.5f);
+      testAssert(encodedKomi(application,"0.5") == 0.5f);
+      testAssert(encodedKomi(application,"6") == 6.0f);
+      testAssert(encodedKomi(application,"0") == 0.0f);
+      testAssert(encodedKomi(application,"-5.5") == -5.5f);
+    }
+
+    //The older GoGoD Chinese quarter-komi convention remains a distinct source encoding.
+    auto goGoDKomi = [](const string& rules) {
+      std::unique_ptr<CompactSgf> sgf = CompactSgf::parse(
+        "(;FF[4]GM[1]SZ[9]US[GoGoD]RU[" + rules + "]KM[3.75])"
+      );
+      return sgf->rootNode.getKomiOrFail();
+    };
+    testAssert(goGoDKomi("Chinese") == 7.5f);
+    testAssert(goGoDKomi("Chinese, pair Go") == 7.5f);
+    testAssert(komiFails("3.75"));
+
+    //The decoded, canonical value—not the scaled external representation—is range checked.
+    auto encodedKomiFails = [](const string& application, const string& km) {
+      std::unique_ptr<CompactSgf> sgf = CompactSgf::parse(
+        "(;FF[4]GM[1]SZ[9]AP[" + application + "]KM[" + km + "])"
+      );
+      try {
+        sgf->getRulesOrFailAllowUnspecified(Rules());
+      }
+      catch(const std::exception&) {
+        return true;
+      }
+      return false;
+    };
+    for(const string& application: {string("foxwq"), string("SGFC:2.0")}) {
+      testAssert(encodedKomiFails(application,"-500"));
+      testAssert(encodedKomiFails(application,"1e20"));
+      testAssert(encodedKomiFails(application,"not-a-number"));
+      testAssert(encodedKomiFails(application,"800"));
+    }
+
+    //Tolerant RU handling does not turn a malformed, explicitly supplied KM into an absent one.
+    auto rulesOrWarnKomiFails = [](const string& extraRootProperties) {
+      std::unique_ptr<CompactSgf> sgf = CompactSgf::parse(
+        "(;FF[4]GM[1]SZ[9]" + extraRootProperties + "KM[nan])"
+      );
+      try {
+        (void)sgf->getRulesOrWarn(Rules(), [](const string&) {});
+      }
+      catch(const std::exception&) {
+        return true;
+      }
+      return false;
+    };
+    testAssert(rulesOrWarnKomiFails(""));
+    testAssert(rulesOrWarnKomiFails("RU[not-a-ruleset]"));
+
+    Rules defaultRules = Rules::getTrompTaylorish();
+    defaultRules.komi = 7.5f;
+    std::unique_ptr<CompactSgf> missingKomi = CompactSgf::parse("(;FF[4]GM[1]SZ[9])");
+    Rules defaulted = missingKomi->getRulesOrWarn(defaultRules, [](const string&) {});
+    testAssert(defaulted.komi == defaultRules.komi);
+
+    //A supported scaled KM remains the selected komi through the tolerant no-RU path.
+    std::unique_ptr<CompactSgf> foxWarn = CompactSgf::parse(
+      "(;FF[4]GM[1]SZ[9]AP[foxwq]KM[175])"
+    );
+    Rules foxWarnedRules = foxWarn->getRulesOrWarn(defaultRules, [](const string&) {});
+    testAssert(foxWarnedRules.komi == 3.5f);
+
+    //A bad RU tag may still fall back to default rules, but a valid supplied KM is preserved.
+    std::unique_ptr<CompactSgf> badRules = CompactSgf::parse(
+      "(;FF[4]GM[1]SZ[9]RU[not-a-ruleset]AP[SGFC:2.0]KM[225])"
+    );
+    Rules warnedRules = badRules->getRulesOrWarn(defaultRules, [](const string&) {});
+    testAssert(warnedRules.komi == 4.5f);
+
+    //Normalization writes ordinary canonical KM, and parsing that output preserves the same komi.
+    auto canonicalKomiRoundTrips = [](const string& application, const string& rawKomi, float expectedKomi) {
+      std::unique_ptr<CompactSgf> input = CompactSgf::parse(
+        "(;FF[4]GM[1]SZ[5]AP[" + application + "]KM[" + rawKomi + "])"
+      );
+      Rules rules = input->getRulesOrFailAllowUnspecified(Rules::getTrompTaylorish());
+      testAssert(rules.komi == expectedKomi);
+
+      Board board = Board::parseBoard(5,5,R"%%(
+.....
+.....
+.....
+.....
+.....
+)%%");
+      BoardHistory hist(board,P_BLACK,rules,0,BoardHistoryModes());
+      ostringstream serialized;
+      WriteSgf::writeSgf(serialized,"black","white",hist,NULL,false,false);
+      std::unique_ptr<CompactSgf> output = CompactSgf::parse(serialized.str());
+      testAssert(output->getRulesOrFail().komi == expectedKomi);
+    };
+    canonicalKomiRoundTrips("foxwq","175",3.5f);
+    canonicalKomiRoundTrips("SGFC:2.0","225",4.5f);
+    canonicalKomiRoundTrips("SGFC:2.0","450",4.5f);
+    cout << "Sgf komi source decoding, range, tolerant import and round-trip tests passed" << endl;
   }
 
   {
