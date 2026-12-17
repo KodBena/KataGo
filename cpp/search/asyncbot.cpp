@@ -10,9 +10,12 @@
 using namespace std;
 
 // A retry after root values are unavailable must have a strictly positive duration.
-// A zero-duration condition-variable wait is permitted for the initial callback request,
-// but it is not a valid retry: some implementations may return without releasing the lock
-// that the search thread needs in order to finish the callback loop.
+// With callbackLoopShouldStop false, wait_for releases callbackLock while waiting and reacquires
+// it before returning, even when the deadline has already expired. A zero-duration retry can
+// immediately re-enter the loop and contend again for controlMutex. The search thread needs that
+// mutex to set callbackLoopShouldStop and notify this loop, so repeated immediate reacquisition
+// can starve shutdown. The positive minimum prevents zero-delay polling; it does not guarantee
+// mutex fairness or establish a hard shutdown-latency bound.
 namespace {
 class NonZeroRootValuesRetryDelay {
  public:
