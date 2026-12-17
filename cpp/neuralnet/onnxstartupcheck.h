@@ -70,6 +70,12 @@ struct Version9ScoreHeadErrors {
 };
 
 struct ScoreHeadErrors {
+  static constexpr double SCORE_POINTS_SCALE_FLOOR = 1.0;
+  static constexpr double SCORE_SQUARED_POINTS_SCALE_FLOOR = 1.0;
+  static constexpr double VAR_TIME_LEFT_TURNS_SCALE_FLOOR = 1.0;
+  static constexpr double SHORTTERM_WINLOSS_VALUE_SCALE_FLOOR = 0.05;
+  static constexpr double SHORTTERM_SCORE_POINTS_SCALE_FLOOR = 1.0;
+
   int numEvals = 0;
   HeadError whiteScoreMean;
   HeadError whiteScoreMeanSq;
@@ -86,17 +92,17 @@ struct ScoreHeadErrors {
     assert(actual.version9.has_value() == version9.has_value());
     numEvals++;
 
-    whiteScoreMean.add(reference.whiteScoreMean, actual.whiteScoreMean, 1.0);
-    whiteScoreMeanSq.add(reference.whiteScoreMeanSq, actual.whiteScoreMeanSq, 1.0);
-    whiteLead.add(reference.whiteLead, actual.whiteLead, 1.0);
+    whiteScoreMean.add(reference.whiteScoreMean, actual.whiteScoreMean, SCORE_POINTS_SCALE_FLOOR);
+    whiteScoreMeanSq.add(reference.whiteScoreMeanSq, actual.whiteScoreMeanSq, SCORE_SQUARED_POINTS_SCALE_FLOOR);
+    whiteLead.add(reference.whiteLead, actual.whiteLead, SCORE_POINTS_SCALE_FLOOR);
 
     if(version9.has_value()) {
       version9->varTimeLeft.add(
-        reference.version9->varTimeLeft, actual.version9->varTimeLeft, 1.0);
+        reference.version9->varTimeLeft, actual.version9->varTimeLeft, VAR_TIME_LEFT_TURNS_SCALE_FLOOR);
       version9->shorttermWinlossError.add(
-        reference.version9->shorttermWinlossError, actual.version9->shorttermWinlossError, 0.05);
+        reference.version9->shorttermWinlossError, actual.version9->shorttermWinlossError, SHORTTERM_WINLOSS_VALUE_SCALE_FLOOR);
       version9->shorttermScoreError.add(
-        reference.version9->shorttermScoreError, actual.version9->shorttermScoreError, 1.0);
+        reference.version9->shorttermScoreError, actual.version9->shorttermScoreError, SHORTTERM_SCORE_POINTS_SCALE_FLOOR);
     }
   }
 
