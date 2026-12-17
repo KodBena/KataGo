@@ -26,6 +26,43 @@ static void runBasicPositions(NNEvaluator* nnEval, Logger& logger)
     TestSearchOptions opts;
 
     {
+      // Regression witness for zero callback intervals when search is stopped before root values exist.
+      // onSearchBegun runs after beginSearch has initialized the tree but before the search loop begins.
+      Board board = Board::parseBoard(5,5,R"%%(
+.....
+.....
+.....
+.....
+.....
+)%%");
+      Rules rules = Rules::getTrompTaylorish();
+      BoardHistory hist(board,P_BLACK,rules,0,BoardHistoryModes());
+      bot->setPosition(P_BLACK,board,hist);
+
+      atomic<bool> stopIssued(false);
+      atomic<int> callbackCount(0);
+      bot->genMoveSynchronousAnalyze(
+        P_BLACK,
+        TimeControls(),
+        1.0,
+        0.0,
+        0.0,
+        [&callbackCount](const Search*) {
+          callbackCount.fetch_add(1,std::memory_order_relaxed);
+        },
+        [&bot,&stopIssued]() {
+          ReportedSearchValues rootValues;
+          testAssert(!bot->getSearch()->getRootValues(rootValues));
+          stopIssued.store(true,std::memory_order_release);
+          bot->stopWithoutWait();
+        }
+      );
+      testAssert(stopIssued.load(std::memory_order_acquire));
+      testAssert(callbackCount.load(std::memory_order_relaxed) == 0);
+      cout << "AsyncBot zero-interval stop-before-root-values regression test passed" << endl;
+    }
+
+    {
       cout << "GAME 1 ==========================================================================" << endl;
       cout << "(An ordinary pro game)" << endl;
       cout << endl;
