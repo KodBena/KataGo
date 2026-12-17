@@ -1693,8 +1693,8 @@ struct ComputeHandle {
 
   ~ComputeHandle() {
     for(auto& ptr: buffers) {
-      void* buffer = ptr.second.release();
-      CUDA_ERR("~ComputeHandle", cudaFree(buffer));
+      CUDA_ERR("~ComputeHandle", cudaFree(ptr.second.get()));
+      (void)ptr.second.release();
     }
   }
 
