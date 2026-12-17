@@ -132,7 +132,8 @@ NNEvaluator::NNEvaluator(
   const string& rSeed,
   bool doRandomize,
   int defaultSymmetry,
-  ConfigParser& cfg
+  ConfigParser& cfg,
+  NeuralNet::Scale8RecoveryPolicy scale8RecoveryPolicy
 )
   :modelName(mName),
    modelFileName(mFileName),
@@ -233,7 +234,7 @@ NNEvaluator::NNEvaluator(
     computeContext = NeuralNet::createComputeContext(
       gpuIdxs,logger,nnXLen,nnYLen,
       homeDataDirOverride,
-      usingFP16Mode,loadedModel,cfg
+      usingFP16Mode,loadedModel,cfg,scale8RecoveryPolicy
     );
     // Snapshot postProcessParams only after createComputeContext: backends may apply
     // config-dependent transforms to the model desc there (e.g. the ONNX backend's

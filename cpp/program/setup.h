@@ -5,6 +5,7 @@
 #include "../core/global.h"
 #include "../core/logger.h"
 #include "../core/rand.h"
+#include "../neuralnet/nninterface.h"
 #include "../dataio/sgf.h"
 #include "../search/asyncbot.h"
 #include "../search/searchprint.h"
@@ -30,6 +31,14 @@ namespace Setup {
     // compute handles itself. See NNEvaluator::benchmarkPureForward.
     SETUP_FOR_BENCHMARKNN
   };
+
+  // Applies the setup-owned scale8 recovery contract before any neural evaluator or backend
+  // context is constructed, and returns the policy that must reach backend diagnostics.
+  NeuralNet::Scale8RecoveryPolicy applyScale8RecoveryPolicy(
+    ConfigParser& cfg,
+    Logger& logger,
+    setup_for_t setupFor
+  );
 
   // How a caller wants nnMaxBatchSize decided. The caller says what it knows about the work it
   // is about to do, and the backend's NeuralNet::BatchPolicy decides how that turns into a batch

@@ -32,6 +32,45 @@ struct LoadedModel;
 // Generic interface to neural net inference, implemented once by each backend (CUDA, ROCm, OpenCL,
 // Eigen, TensorRT, ONNX, Metal, and a dummy backend for builds without one).
 namespace NeuralNet {
+  // Setup owns whether a failed ONNX startup check may recommend changing scale8. Distributed
+  // selfplay uploads training data and must retain the workaround whenever the model supports it.
+  enum class Scale8RecoveryPolicy {
+    Flexible,
+    MustRemainEnabledWhenSupported,
+  };
+
+  // These states are mutually exclusive; the backend must not infer them from independent flags.
+  enum class Scale8ModelState {
+    ExternalOnnx,
+    Applied,
+    CanApply,
+    Unavailable,
+  };
+
+  enum class Scale8RecoverySuggestion {
+    None,
+    ApplyScale8,
+    SkipScale8,
+  };
+
+  constexpr Scale8RecoverySuggestion getScale8RecoverySuggestion(
+    Scale8RecoveryPolicy policy,
+    Scale8ModelState modelState
+  ) {
+    if(policy == Scale8RecoveryPolicy::MustRemainEnabledWhenSupported)
+      return Scale8RecoverySuggestion::None;
+    switch(modelState) {
+    case Scale8ModelState::ExternalOnnx:
+    case Scale8ModelState::Unavailable:
+      return Scale8RecoverySuggestion::None;
+    case Scale8ModelState::Applied:
+      return Scale8RecoverySuggestion::SkipScale8;
+    case Scale8ModelState::CanApply:
+      return Scale8RecoverySuggestion::ApplyScale8;
+    }
+    return Scale8RecoverySuggestion::None;
+  }
+
   // Call globalInitialize() once upon program startup to construct the net.
   void globalInitialize();
   // Call globalCleanup() at program termination.
@@ -101,7 +140,8 @@ namespace NeuralNet {
     const LoadedModel* loadedModel,
     // Config that the backend may consult for its own custom options (e.g. OpenCL tuner file, cuDNN
     // SDPA disable). Backends read whatever keys they care about directly off of this.
-    ConfigParser& cfg
+    ConfigParser& cfg,
+    Scale8RecoveryPolicy scale8RecoveryPolicy
   );
   // A ComputeContext should NOT be freed until all ComputeHandles created using it have also been freed.
   void freeComputeContext(ComputeContext* computeContext);

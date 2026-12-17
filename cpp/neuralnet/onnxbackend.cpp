@@ -188,6 +188,7 @@ struct ComputeContext {
   bool transformerNHWC;         // run the trunk block stack channel-last (NHWC)
   bool transformerNHWCWasSet;   // onnxTransformerNHWC is in the config, rather than defaulted
   bool skipScale8;              // skip the scale8 FP16-range workaround (see createComputeContext)
+  NeuralNet::Scale8RecoveryPolicy scale8RecoveryPolicy;
   // Pad every inference up to the max batch size so the graph only ever sees one input shape.
   // Auto resolves per handle in shouldPadBatch(), since it depends on the provider and, for
   // OpenVINO, on that thread's device.
@@ -206,7 +207,7 @@ struct ComputeContext {
   // An NHWC handle failed the check, so later handles start out NCHW instead of failing it again.
   bool nhwcFailedStartupCheck;
 
-  ComputeContext(int xLen, int yLen)
+  ComputeContext(int xLen, int yLen, NeuralNet::Scale8RecoveryPolicy scale8Policy)
     : env(ORT_LOGGING_LEVEL_WARNING, "KataGoOnnx"),
       nnXLen(xLen),
       nnYLen(yLen),
@@ -218,6 +219,7 @@ struct ComputeContext {
       transformerNHWC(true),
       transformerNHWCWasSet(false),
       skipScale8(false),
+      scale8RecoveryPolicy(scale8Policy),
       padBatchMode(enabled_t::Auto),
       startupCheck(true),
       startupCheckCasesComputed(false),
@@ -236,14 +238,15 @@ ComputeContext* NeuralNet::createComputeContext(
   const string& homeDataDirOverride,
   enabled_t useFP16Mode,
   const LoadedModel* loadedModel,
-  ConfigParser& cfg
+  ConfigParser& cfg,
+  NeuralNet::Scale8RecoveryPolicy scale8RecoveryPolicy
 ) {
   (void)gpuIdxs;
   (void)homeDataDirOverride;
   // Logged before any config check can throw, since provider behavior varies across ORT versions.
   if(logger != NULL)
     logger->write("ONNX backend: ONNX Runtime version " + Ort::GetVersionString());
-  ComputeContext* ctx = new ComputeContext(nnXLen, nnYLen);
+  ComputeContext* ctx = new ComputeContext(nnXLen, nnYLen, scale8RecoveryPolicy);
 
   // Provider selection. OpenVINO is the EP used for Intel Arc GPUs.
   ctx->providerName = getRequiredProviderLowercase(cfg);
@@ -1269,11 +1272,25 @@ ComputeHandle* NeuralNet::createComputeHandle(
   // at least one Intel GPU the graph with the workaround gave NaN and the one without it did not, so suggest
   // switching it either way. It has no effect on a graph from a .onnx file or on a net it cannot apply to.
   if(errors.numNonFinite > 0 && handle->usingFP16) {
+    const NeuralNet::Scale8ModelState scale8ModelState =
+      loadedModel->isExternalOnnx
+        ? NeuralNet::Scale8ModelState::ExternalOnnx
+        : loadedModel->scale8Applied
+          ? NeuralNet::Scale8ModelState::Applied
+          : loadedModel->modelDesc.canApplyScale8ToReduceActivations()
+            ? NeuralNet::Scale8ModelState::CanApply
+            : NeuralNet::Scale8ModelState::Unavailable;
     string scale8Hint;
-    if(!loadedModel->isExternalOnnx && loadedModel->scale8Applied)
-      scale8Hint = "onnxSkipScale8 = true or ";
-    else if(!loadedModel->isExternalOnnx && loadedModel->modelDesc.canApplyScale8ToReduceActivations())
+    switch(NeuralNet::getScale8RecoverySuggestion(context->scale8RecoveryPolicy, scale8ModelState)) {
+    case NeuralNet::Scale8RecoverySuggestion::ApplyScale8:
       scale8Hint = "onnxSkipScale8 = false or ";
+      break;
+    case NeuralNet::Scale8RecoverySuggestion::SkipScale8:
+      scale8Hint = "onnxSkipScale8 = true or ";
+      break;
+    case NeuralNet::Scale8RecoverySuggestion::None:
+      break;
+    }
     hints += " Some results were NaN or infinite, so setting " + scale8Hint + "onnxUseFP16 = false may also help.";
   }
   throw StringError(
