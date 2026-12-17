@@ -1,3 +1,6 @@
+#include <algorithm>
+#include <chrono>
+
 #include "../search/asyncbot.h"
 
 #include "../core/test.h"

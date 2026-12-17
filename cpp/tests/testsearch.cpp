@@ -35,7 +35,6 @@ static void runBasicPositions(NNEvaluator* nnEval, Logger& logger)
 .....
 .....
 )%%");
-      Rules rules = Rules::getTrompTaylorish();
       BoardHistory hist(board,P_BLACK,rules,0,BoardHistoryModes());
       bot->setPosition(P_BLACK,board,hist);
 

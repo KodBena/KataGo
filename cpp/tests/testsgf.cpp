@@ -1950,7 +1950,9 @@ xo.o.
     };
     testAssert(!komiFails("6.5"));
     testAssert(!komiFails("-400"));
+    testAssert(!komiFails("400"));
     testAssert(komiFails("1e20"));
+    testAssert(komiFails("500"));
     testAssert(komiFails("-500"));
     testAssert(komiFails("nan"));
 
@@ -1979,6 +1981,17 @@ xo.o.
       testAssert(encodedKomi(application,"0") == 0.0f);
       testAssert(encodedKomi(application,"-5.5") == -5.5f);
     }
+
+    //The older GoGoD Chinese quarter-komi convention remains a distinct source encoding.
+    auto goGoDKomi = [](const string& rules) {
+      std::unique_ptr<CompactSgf> sgf = CompactSgf::parse(
+        "(;FF[4]GM[1]SZ[9]US[GoGoD]RU[" + rules + "]KM[3.75])"
+      );
+      return sgf->getRulesOrFailAllowUnspecified(Rules()).komi;
+    };
+    testAssert(goGoDKomi("Chinese") == 7.5f);
+    testAssert(goGoDKomi("Chinese, pair Go") == 7.5f);
+    testAssert(komiFails("3.75"));
 
     //The decoded, canonical value—not the scaled external representation—is range checked.
     auto encodedKomiFails = [](const string& application, const string& km) {
