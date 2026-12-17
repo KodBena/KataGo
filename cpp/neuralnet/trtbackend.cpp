@@ -1676,7 +1676,7 @@ struct ComputeHandle {
 
     if(!exec->setOptimizationProfileAsync(0, cudaStreamPerThread))
       throw StringError("TensorRT backend: failed to set the optimization profile");
-    cudaStreamSynchronize(cudaStreamPerThread);
+    CUDA_ERR("ComputeHandle", cudaStreamSynchronize(cudaStreamPerThread));
     trtErrorRecorder.clear();
   }
 
