@@ -6,6 +6,34 @@
 
 using namespace std;
 
+// A retry after root values are unavailable must have a strictly positive duration.
+// A zero-duration condition-variable wait is permitted for the initial callback request,
+// but it is not a valid retry: some implementations may return without releasing the lock
+// that the search thread needs in order to finish the callback loop.
+namespace {
+class NonZeroRootValuesRetryDelay {
+ public:
+  static NonZeroRootValuesRetryDelay afterUnavailable(double previousDelaySeconds, double capSeconds) {
+    constexpr double MINIMUM_RETRY_SECONDS = 0.001;
+    const double nextDelaySeconds = previousDelaySeconds * 1.25 + MINIMUM_RETRY_SECONDS;
+    const double boundedDelaySeconds =
+      std::max(std::min(nextDelaySeconds,capSeconds),MINIMUM_RETRY_SECONDS);
+    return NonZeroRootValuesRetryDelay(std::chrono::duration<double>(boundedDelaySeconds));
+  }
+
+  std::chrono::duration<double> duration() const {
+    return delay;
+  }
+
+ private:
+  explicit NonZeroRootValuesRetryDelay(std::chrono::duration<double> delay)
+    : delay(delay)
+  {}
+
+  std::chrono::duration<double> delay;
+};
+}
+
 static void searchThreadLoop(AsyncBot* asyncBot, Logger* logger) {
   try {
     asyncBot->internalSearchThreadLoop();
@@ -578,12 +606,10 @@ void AsyncBot::internalSearchThreadLoop() {
         if(!gotReportYet) {
           ReportedSearchValues unusedVals;
           if(!search->getRootValues(unusedVals)) {
-            periodToWait = periodToWait * 1.25 + 0.001;
-            double cap = std::max(firstCallbackAfter, (callbackPeriod < 0 ? 1.0 : callbackPeriod));
-            //Always wait a little. With a cap of zero this loop would never release controlMutex, since wait_for
-            //with a zero duration may return without unlocking, and a search that ends before it has any root
-            //values could then never stop this loop.
-            periodToWait = std::max(std::min(periodToWait,cap),0.001);
+            const double cap = std::max(firstCallbackAfter, (callbackPeriod < 0 ? 1.0 : callbackPeriod));
+            const NonZeroRootValuesRetryDelay retryDelay =
+              NonZeroRootValuesRetryDelay::afterUnavailable(periodToWait,cap);
+            periodToWait = retryDelay.duration().count();
             continue;
           }
           gotReportYet = true;
