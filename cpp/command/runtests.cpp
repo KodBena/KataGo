@@ -43,6 +43,7 @@ int MainCmds::runtests(const vector<string>& args) {
 
   Tests::runNNPosGeometryTests();
   Tests::runPolicyMaskedArgmaxTests();
+  Tests::runONNXStartupCheckScoreTests();
 
   Tests::runBoardAreaTests();
 

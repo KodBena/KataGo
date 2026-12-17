@@ -1,5 +1,6 @@
 #include "../tests/tests.h"
 #include "../neuralnet/nninterface.h"
+#include "../neuralnet/onnxstartupcheck.h"
 #ifdef USE_CUDA_BACKEND
 #include "../neuralnet/cudahelpers.h"
 #include "../neuralnet/cudautils.h"
@@ -1060,4 +1061,78 @@ void Tests::runNNSymmetryTests() {
 
   }
 
+}
+
+void Tests::runONNXStartupCheckScoreTests() {
+  using namespace ONNXStartupCheck;
+
+  testAssert(scoreHeadSchemaForModelVersion(8) == ScoreHeadSchema::Legacy);
+  testAssert(scoreHeadSchemaForModelVersion(9) == ScoreHeadSchema::Version9);
+
+  ScoreHeads reference;
+  reference.whiteScoreMean = 10.0;
+  reference.whiteScoreMeanSq = 100.0;
+  reference.whiteLead = 10.0;
+  reference.version9 = Version9ScoreHeads{10.0, 0.05, 2.0};
+
+  ScoreHeadErrors equalErrors(ScoreHeadSchema::Version9);
+  equalErrors.add(reference, reference);
+  testAssert(equalErrors.passed());
+
+  auto expectFiniteMismatchRejected = [&](const ScoreHeads& actual) {
+    ScoreHeadErrors errors(ScoreHeadSchema::Version9);
+    errors.add(reference, actual);
+    testAssert(!errors.passed());
+  };
+
+  ScoreHeads actual = reference;
+  actual.whiteScoreMean += 3.0;
+  expectFiniteMismatchRejected(actual);
+
+  actual = reference;
+  actual.whiteScoreMeanSq += 30.0;
+  expectFiniteMismatchRejected(actual);
+
+  actual = reference;
+  actual.whiteLead += 3.0;
+  expectFiniteMismatchRejected(actual);
+
+  actual = reference;
+  actual.version9->varTimeLeft += 3.0;
+  expectFiniteMismatchRejected(actual);
+
+  actual = reference;
+  actual.version9->shorttermWinlossError += 0.02;
+  expectFiniteMismatchRejected(actual);
+
+  actual = reference;
+  actual.version9->shorttermScoreError += 0.7;
+  expectFiniteMismatchRejected(actual);
+
+  // A single bad row must not disappear inside the average over an otherwise-correct batch.
+  ScoreHeadErrors oneBadRow(ScoreHeadSchema::Version9);
+  for(int i = 0; i < 16; i++)
+    oneBadRow.add(reference, reference);
+  actual = reference;
+  actual.whiteLead += 3.0;
+  oneBadRow.add(reference, actual);
+  testAssert(oneBadRow.whiteLead.average(oneBadRow.numEvals) <=
+             HeadError::MAX_AVERAGE_NORMALIZED_ERROR);
+  testAssert(!oneBadRow.passed());
+
+  // Legacy model versions have no version-9 output shape to compare.
+  ScoreHeads legacyReference;
+  legacyReference.whiteScoreMean = -4.0;
+  legacyReference.whiteScoreMeanSq = 25.0;
+  legacyReference.whiteLead = -3.0;
+  testAssert(!legacyReference.version9.has_value());
+  ScoreHeadErrors legacyErrors(scoreHeadSchemaForModelVersion(8));
+  legacyErrors.add(legacyReference, legacyReference);
+  testAssert(legacyErrors.passed());
+
+  ScoreHeads wrongLegacy = legacyReference;
+  wrongLegacy.whiteScoreMean += 3.0;
+  ScoreHeadErrors wrongLegacyErrors(ScoreHeadSchema::Legacy);
+  wrongLegacyErrors.add(legacyReference, wrongLegacy);
+  testAssert(!wrongLegacyErrors.passed());
 }

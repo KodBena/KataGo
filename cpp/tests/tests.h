@@ -90,6 +90,7 @@ namespace Tests {
 
   //testnn.cpp
   void runNNLayerTests();
+  void runONNXStartupCheckScoreTests();
   void runNNSymmetryTests();
 
   //testonnxmodelfile.cpp

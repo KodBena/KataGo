@@ -22,6 +22,7 @@
 #include "../neuralnet/nninterface.h"
 #include "../neuralnet/nneval.h"
 #include "../neuralnet/nninputs.h"
+#include "../neuralnet/onnxstartupcheck.h"
 #include "../neuralnet/modelversion.h"
 #include "../neuralnet/onnxmodelbuilder.h"
 
@@ -163,6 +164,7 @@ static string getRequiredProviderLowercase(ConfigParser& cfg) {
 struct StartupCheckOutput {
   bool allFinite = true;
   double winMinusLoss = 0.0;      // from the perspective of the player to move
+  ONNXStartupCheck::ScoreHeads scoreHeads;
   vector<double> policy;          // probabilities, over StartupCheckCase::legalPolicyIdxs
   vector<double> ownership;       // in [-1,1], over StartupCheckCase::boardPosIdxs
 };
@@ -897,6 +899,10 @@ struct StartupCheckErrors {
   double sumWinrateError = 0.0;
   double sumPolicyKL = 0.0;
   double sumOwnershipError = 0.0;
+  ONNXStartupCheck::ScoreHeadErrors scoreHeadErrors;
+
+  explicit StartupCheckErrors(int modelVersion)
+    : scoreHeadErrors(ONNXStartupCheck::scoreHeadSchemaForModelVersion(modelVersion)) {}
 
   void add(const StartupCheckOutput& reference, const StartupCheckOutput& output) {
     numEvals++;
@@ -905,6 +911,7 @@ struct StartupCheckErrors {
       return;
     }
     sumWinrateError += 0.5 * std::fabs(output.winMinusLoss - reference.winMinusLoss);
+    scoreHeadErrors.add(reference.scoreHeads, output.scoreHeads);
     assert(output.policy.size() == reference.policy.size());
     for(size_t i = 0; i < reference.policy.size(); i++) {
       if(reference.policy[i] > 0.0)
@@ -921,15 +928,26 @@ struct StartupCheckErrors {
   double avg(double sum) const {
     return numEvals > numNonFinite ? sum / (numEvals - numNonFinite) : 0.0;
   }
+
   bool passed() const {
     return numNonFinite == 0 &&
       avg(sumWinrateError) <= STARTUP_CHECK_MAX_AVG_WINRATE_ERROR &&
       avg(sumPolicyKL) <= STARTUP_CHECK_MAX_AVG_POLICY_KL &&
-      avg(sumOwnershipError) <= STARTUP_CHECK_MAX_AVG_OWNERSHIP_ERROR;
+      avg(sumOwnershipError) <= STARTUP_CHECK_MAX_AVG_OWNERSHIP_ERROR &&
+      scoreHeadErrors.passed();
   }
+
   string toString() const {
     if(numNonFinite == numEvals)
       return Global::strprintf("all %d evaluations had NaN or infinite values", numEvals);
+
+    const int numFinite = scoreHeadErrors.numEvals;
+    auto scoreErrorSummary = [&](const char* name, const ONNXStartupCheck::HeadError& error) {
+      return Global::strprintf(
+        "%s %.4f avg / %.4f max", name,
+        error.average(numFinite), error.maxNormalizedAbsoluteError);
+    };
+
     string s = Global::strprintf(
       "over %d evaluations, average winrate difference %.4f (limit %.2f), average policy KL divergence %.4f "
       "(limit %.2f), average ownership difference %.4f (limit %.2f)",
@@ -937,6 +955,18 @@ struct StartupCheckErrors {
       avg(sumWinrateError), STARTUP_CHECK_MAX_AVG_WINRATE_ERROR,
       avg(sumPolicyKL), STARTUP_CHECK_MAX_AVG_POLICY_KL,
       avg(sumOwnershipError), STARTUP_CHECK_MAX_AVG_OWNERSHIP_ERROR);
+    s += Global::strprintf(
+      ", score-head normalized absolute error (average <= %.2f; maximum <= %.2f): ",
+      ONNXStartupCheck::HeadError::MAX_AVERAGE_NORMALIZED_ERROR,
+      ONNXStartupCheck::HeadError::MAX_SINGLE_NORMALIZED_ERROR);
+    s += scoreErrorSummary("score mean", scoreHeadErrors.whiteScoreMean);
+    s += ", " + scoreErrorSummary("score mean square", scoreHeadErrors.whiteScoreMeanSq);
+    s += ", " + scoreErrorSummary("lead", scoreHeadErrors.whiteLead);
+    if(scoreHeadErrors.version9.has_value()) {
+      s += ", " + scoreErrorSummary("variance time left", scoreHeadErrors.version9->varTimeLeft);
+      s += ", " + scoreErrorSummary("short-term win/loss error", scoreHeadErrors.version9->shorttermWinlossError);
+      s += ", " + scoreErrorSummary("short-term score error", scoreHeadErrors.version9->shorttermScoreError);
+    }
     if(numNonFinite > 0)
       s += Global::strprintf(", and %d evaluations with NaN or infinite values", numNonFinite);
     return s;
@@ -1044,11 +1074,17 @@ static vector<StartupCheckOutput> evalStartupCheckCases(
         result.allFinite = false;
       return x * scale;
     };
-    // The score outputs are not compared, only checked for NaN and infinity.
-    for(double x : {
-          output.whiteScoreMean, output.whiteScoreMeanSq, output.whiteLead, output.varTimeLeft,
-          output.shorttermWinlossError, output.shorttermScoreError})
-      scaled(x);
+    result.scoreHeads.whiteScoreMean = scaled(output.whiteScoreMean);
+    result.scoreHeads.whiteScoreMeanSq = scaled(output.whiteScoreMeanSq);
+    result.scoreHeads.whiteLead = scaled(output.whiteLead);
+    if(ONNXStartupCheck::scoreHeadSchemaForModelVersion(loadedModel.modelDesc.modelVersion) ==
+       ONNXStartupCheck::ScoreHeadSchema::Version9) {
+      result.scoreHeads.version9 = ONNXStartupCheck::Version9ScoreHeads{
+        scaled(output.varTimeLeft),
+        scaled(output.shorttermWinlossError),
+        scaled(output.shorttermScoreError),
+      };
+    }
 
     const double valueLogits[3] = {
       scaled(output.whiteWinProb), scaled(output.whiteLossProb), scaled(output.whiteNoResultProb)};
@@ -1132,7 +1168,7 @@ static StartupCheckErrors runStartupCheck(
   // Use the same input buffer size as NNEvaluator, since a handle that pads batches pads them to it.
   std::unique_ptr<InputBuffers, InputBuffersDeleter> inputBuffers(
     NeuralNet::createInputBuffers(&loadedModel, maxBatchSize, handle->ctx->nnXLen, handle->ctx->nnYLen));
-  StartupCheckErrors errors;
+  StartupCheckErrors errors(loadedModel.modelDesc.modelVersion);
   auto evalAndCompare = [&](const vector<StartupCheckCase*>& batch) {
     vector<StartupCheckOutput> outputs = evalStartupCheckCases(handle, inputBuffers.get(), loadedModel, batch);
     for(size_t i = 0; i < batch.size(); i++)
