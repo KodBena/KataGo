@@ -12,7 +12,7 @@ Tests for the fused training-time kernels/paths in the transformer blocks:
   4. katago.train.fused_rope: the learnable-RoPE op with the fused Triton backward matches
      autograd of the plain rotation, to within rounding (the kernels keep cos/sin in fp32).
 
-These need a CUDA device and are skipped otherwise.
+CUDA-dependent tests carry per-test CUDA skips; the explicitly CPU-only regression checks below remain runnable on CPU-only workers.
 """
 
 import os
