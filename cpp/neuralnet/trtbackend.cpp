@@ -132,7 +132,9 @@ ComputeContext* NeuralNet::createComputeContext(
   const string& homeDataDirOverride,
   enabled_t useFP16Mode,
   const LoadedModel* loadedModel,
-  ConfigParser& cfg) {
+  ConfigParser& cfg,
+  NeuralNet::Scale8RecoveryPolicy scale8RecoveryPolicy) {
+  (void)scale8RecoveryPolicy;
   (void)gpuIdxs;
 
   ComputeContext* context = new ComputeContext();

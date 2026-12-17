@@ -144,7 +144,9 @@ class NNEvaluator {
     bool doRandomize,
     int defaultSymmetry,
     // Consulted by the compute backend for its own custom options; not stored.
-    ConfigParser& cfg
+    ConfigParser& cfg,
+    NeuralNet::Scale8RecoveryPolicy scale8RecoveryPolicy =
+      NeuralNet::Scale8RecoveryPolicy::Flexible
   );
   ~NNEvaluator();
 

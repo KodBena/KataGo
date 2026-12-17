@@ -1,6 +1,8 @@
 #include "../tests/tests.h"
 
 #include <limits>
+#include <map>
+#include <sstream>
 
 #include "../core/config_parser.h"
 #include "../core/fileutils.h"
@@ -541,6 +543,66 @@ void Tests::runConfigTests(const vector<string>& args) {
     dataPath = "tests/data/configs/";
 
   cout << "Running config tests" << endl;
+
+  // Scale8 recovery advice is a backend policy decision, not a reconstruction from config
+  // strings at the point where a startup error happens.
+  testAssert(NeuralNet::getScale8RecoverySuggestion(
+    NeuralNet::Scale8RecoveryPolicy::Flexible, NeuralNet::Scale8ModelState::Applied
+  ) == NeuralNet::Scale8RecoverySuggestion::SkipScale8);
+  testAssert(NeuralNet::getScale8RecoverySuggestion(
+    NeuralNet::Scale8RecoveryPolicy::Flexible, NeuralNet::Scale8ModelState::CanApply
+  ) == NeuralNet::Scale8RecoverySuggestion::ApplyScale8);
+  testAssert(NeuralNet::getScale8RecoverySuggestion(
+    NeuralNet::Scale8RecoveryPolicy::Flexible, NeuralNet::Scale8ModelState::ExternalOnnx
+  ) == NeuralNet::Scale8RecoverySuggestion::None);
+  testAssert(NeuralNet::getScale8RecoverySuggestion(
+    NeuralNet::Scale8RecoveryPolicy::Flexible, NeuralNet::Scale8ModelState::Unavailable
+  ) == NeuralNet::Scale8RecoverySuggestion::None);
+  testAssert(NeuralNet::getScale8RecoverySuggestion(
+    NeuralNet::Scale8RecoveryPolicy::MustRemainEnabledWhenSupported, NeuralNet::Scale8ModelState::Applied
+  ) == NeuralNet::Scale8RecoverySuggestion::None);
+  testAssert(NeuralNet::getScale8RecoverySuggestion(
+    NeuralNet::Scale8RecoveryPolicy::MustRemainEnabledWhenSupported, NeuralNet::Scale8ModelState::CanApply
+  ) == NeuralNet::Scale8RecoverySuggestion::None);
+
+#if defined(USE_ONNX_BACKEND)
+  auto assertDistributedScale8Guard = [](ConfigParser& cfg) {
+    ostringstream log;
+    Logger logger(nullptr, false, false, false, false);
+    logger.addOStream(log);
+    const NeuralNet::Scale8RecoveryPolicy policy =
+      Setup::applyScale8RecoveryPolicy(cfg, logger, Setup::SETUP_FOR_DISTRIBUTED);
+    testAssert(policy == NeuralNet::Scale8RecoveryPolicy::MustRemainEnabledWhenSupported);
+    testAssert(!cfg.getBool("onnxSkipScale8"));
+    testAssert(log.str().find("forcing it to false") != string::npos);
+  };
+
+  {
+    map<string,string> configValues = {{"onnxSkipScale8", "true"}};
+    ConfigParser cfg(configValues);
+    assertDistributedScale8Guard(cfg);
+  }
+  {
+    map<string,string> configValues = {{"onnxSkipScale8", "false"}};
+    ConfigParser cfg(configValues);
+    map<string,string> commandLineOverrides = {{"onnxSkipScale8", "true"}};
+    cfg.overrideKeys(commandLineOverrides);
+    assertDistributedScale8Guard(cfg);
+  }
+  {
+    map<string,string> configValues = {{"onnxSkipScale8", "true"}};
+    ConfigParser cfg(configValues);
+    ostringstream log;
+    Logger logger(nullptr, false, false, false, false);
+    logger.addOStream(log);
+    const NeuralNet::Scale8RecoveryPolicy policy =
+      Setup::applyScale8RecoveryPolicy(cfg, logger, Setup::SETUP_FOR_ANALYSIS);
+    testAssert(policy == NeuralNet::Scale8RecoveryPolicy::Flexible);
+    testAssert(cfg.getBool("onnxSkipScale8"));
+    testAssert(log.str().empty());
+  }
+#endif
+
   // unit-tests
   {
     ConfigParser cfg(dataPath + "analysis_example.cfg");

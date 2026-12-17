@@ -105,6 +105,29 @@ static string getCurrentBackendPrefix() {
   #endif
 }
 
+NeuralNet::Scale8RecoveryPolicy Setup::applyScale8RecoveryPolicy(
+  ConfigParser& cfg,
+  Logger& logger,
+  setup_for_t setupFor
+) {
+  const NeuralNet::Scale8RecoveryPolicy policy =
+    setupFor == SETUP_FOR_DISTRIBUTED
+      ? NeuralNet::Scale8RecoveryPolicy::MustRemainEnabledWhenSupported
+      : NeuralNet::Scale8RecoveryPolicy::Flexible;
+
+#if defined(USE_ONNX_BACKEND)
+  if(policy == NeuralNet::Scale8RecoveryPolicy::MustRemainEnabledWhenSupported &&
+     cfg.contains("onnxSkipScale8") && cfg.getBool("onnxSkipScale8")) {
+    cfg.overrideKey("onnxSkipScale8", "false");
+    logger.write(
+      "WARNING: onnxSkipScale8 = true is not allowed for contribute (distributed selfplay); "
+      "forcing it to false so FP16-overflow NaNs cannot poison contributed training data.");
+  }
+#endif
+
+  return policy;
+}
+
 void Setup::checkNNBufferFitsBoardSize(const NNEvaluator* nnEval, int maxBoardXSizeUsed, int maxBoardYSizeUsed) {
   if(nnEval->getNNXLen() < maxBoardXSizeUsed || nnEval->getNNYLen() < maxBoardYSizeUsed)
     throw StringError(
@@ -214,18 +237,9 @@ Setup::LoadedNNEvaluators Setup::initializeNNEvaluators(
     return string();
   };
 
+  const NeuralNet::Scale8RecoveryPolicy scale8RecoveryPolicy =
+    applyScale8RecoveryPolicy(cfg, logger, setupFor);
   string backendPrefix = getCurrentBackendPrefix();
-
-  #if defined(USE_ONNX_BACKEND)
-  // Distributed selfplay (contribute) uploads training data, which must never contain
-  // FP16-overflow NaN rows, so always apply the scale8 workaround regardless of onnxSkipScale8.
-  if(setupFor == SETUP_FOR_DISTRIBUTED && cfg.contains("onnxSkipScale8") && cfg.getBool("onnxSkipScale8")) {
-    cfg.overrideKey("onnxSkipScale8", "false");
-    logger.write(
-      "WARNING: onnxSkipScale8 = true is not allowed for contribute (distributed selfplay); "
-      "forcing it to false so FP16-overflow NaNs cannot poison contributed training data.");
-  }
-  #endif
 
   //Automatically flag keys that are for other backends as used so that we don't warn about unused keys
   //for those options
@@ -445,7 +459,8 @@ Setup::LoadedNNEvaluators Setup::initializeNNEvaluators(
       nnRandSeed,
       (forcedSymmetry >= 0 ? false : nnRandomize),
       defaultSymmetry,
-      cfg
+      cfg,
+      scale8RecoveryPolicy
     );
 
     nnEval->setWarmupForTiming(warmupForTiming);
