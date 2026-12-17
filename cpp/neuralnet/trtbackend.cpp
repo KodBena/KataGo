@@ -1186,6 +1186,15 @@ struct TRTErrorRecorder : IErrorRecorder {
 };
 
 
+struct CudaBufferDeleter {
+  // Constructor unwind must release earlier cudaMalloc allocations without masking the original failure.
+  void operator()(void* ptr) const noexcept {
+    if(ptr != nullptr)
+      (void)cudaFree(ptr);
+  }
+};
+using CudaBuffer = unique_ptr<void, CudaBufferDeleter>;
+
 struct ComputeHandle {
   ComputeContext* ctx;
 
@@ -1196,7 +1205,7 @@ struct ComputeHandle {
 
   TRTLogger trtLogger;
   TRTErrorRecorder trtErrorRecorder;
-  map<string, void*> buffers;
+  map<string, CudaBuffer> buffers;
   unique_ptr<IRuntime> runtime;
   unique_ptr<ICudaEngine> engine;
   unique_ptr<IExecutionContext> exec;
@@ -1669,8 +1678,10 @@ struct ComputeHandle {
       auto dims = engine->getTensorShape(name);
       size_t bytes = accumulate(dims.d + 1, dims.d + dims.nbDims, maxBatchSize * sizeof(float), multiplies<size_t>());
       CUDA_ERR("ComputeHandle", cudaMalloc(&buffer, bytes));
-      buffers.emplace(make_pair(name, buffer));
-      if(!exec->setTensorAddress(name, buffer))
+      auto inserted = buffers.emplace(name, CudaBuffer(buffer));
+      if(!inserted.second)
+        throw StringError(string("TensorRT backend: duplicate I/O tensor name ") + name);
+      if(!exec->setTensorAddress(name, inserted.first->second.get()))
         throw StringError(string("TensorRT backend: failed to set the address of tensor ") + name);
     }
 
@@ -1681,8 +1692,9 @@ struct ComputeHandle {
   }
 
   ~ComputeHandle() {
-    for(auto ptr: buffers) {
-      CUDA_ERR("~ComputeHandle", cudaFree(ptr.second));
+    for(auto& ptr: buffers) {
+      void* buffer = ptr.second.release();
+      CUDA_ERR("~ComputeHandle", cudaFree(buffer));
     }
   }
 
@@ -1693,7 +1705,7 @@ struct ComputeHandle {
   void* getBuffer(const char* name) {
     auto search = buffers.find(name);
     if(search != buffers.end()) {
-      return search->second;
+      return search->second.get();
     } else {
       throw StringError(Global::strprintf("ComputeHandle: unknown tensor name %s", name));
     }
