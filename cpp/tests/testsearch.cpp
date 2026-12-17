@@ -39,6 +39,7 @@ static void runBasicPositions(NNEvaluator* nnEval, Logger& logger)
       bot->setPosition(P_BLACK,board,hist);
 
       atomic<bool> stopIssued(false);
+      atomic<bool> rootValuesUnavailable(false);
       atomic<int> callbackCount(0);
       bot->genMoveSynchronousAnalyze(
         P_BLACK,
@@ -49,14 +50,18 @@ static void runBasicPositions(NNEvaluator* nnEval, Logger& logger)
         [&callbackCount](const Search*) {
           callbackCount.fetch_add(1,std::memory_order_relaxed);
         },
-        [&bot,&stopIssued]() {
+        [&bot,&stopIssued,&rootValuesUnavailable]() {
           ReportedSearchValues rootValues;
-          testAssert(!bot->getSearch()->getRootValues(rootValues));
+          rootValuesUnavailable.store(
+            !bot->getSearch()->getRootValues(rootValues),
+            std::memory_order_release
+          );
           stopIssued.store(true,std::memory_order_release);
           bot->stopWithoutWait();
         }
       );
       testAssert(stopIssued.load(std::memory_order_acquire));
+      testAssert(rootValuesUnavailable.load(std::memory_order_acquire));
       testAssert(callbackCount.load(std::memory_order_relaxed) == 0);
       cout << "AsyncBot zero-interval stop-before-root-values regression test passed" << endl;
     }
